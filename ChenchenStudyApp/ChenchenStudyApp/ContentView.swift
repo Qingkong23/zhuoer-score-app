@@ -1473,6 +1473,7 @@ struct CaptureView: View {
     @State private var photoName = ""
     @State private var savedMessage = ""
     @State private var startedAt: Date?
+    @State private var workTask: Task<Void, Never>?
 
     var body: some View {
         ScrollView {
@@ -1502,7 +1503,7 @@ struct CaptureView: View {
                 if !images.isEmpty {
                     PageStrip(images: $images)
                     Button {
-                        Task { await recognize() }
+                        workTask = Task { await recognize() }
                     } label: {
                         if busy {
                             TimelineView(.periodic(from: .now, by: 1)) { _ in HStack { ProgressView(); Text(elapsedText("AI 识别中", startedAt)) } }
@@ -1514,6 +1515,13 @@ struct CaptureView: View {
                     }
                     .buttonStyle(.borderedProminent).controlSize(.large)
                     .disabled(busy)
+                    if busy {
+                        Button("取消识别", role: .destructive) {
+                            workTask?.cancel()
+                            busy = false
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
                 }
 
                 if !error.isEmpty {
@@ -1573,8 +1581,11 @@ struct CaptureView: View {
             let resp = try await state.api.recognize(imageDatas: datas)
             questions = resp.questions
             photoName = resp.photo
+        } catch is CancellationError {
         } catch {
-            self.error = error.localizedDescription
+            if !Task.isCancelled {
+                self.error = error.localizedDescription
+            }
         }
         busy = false
     }
@@ -1659,6 +1670,7 @@ struct PaperView: View {
     @State private var savedMessage = ""
     @State private var pdfURL: URL?
     @State private var startedAt: Date?
+    @State private var workTask: Task<Void, Never>?
 
     var body: some View {
         ScrollView {
@@ -1682,7 +1694,7 @@ struct PaperView: View {
                 if !images.isEmpty {
                     PageStrip(images: $images)
                     Button {
-                        Task { await extract() }
+                        workTask = Task { await extract() }
                     } label: {
                         if busy {
                             TimelineView(.periodic(from: .now, by: 1)) { _ in HStack { ProgressView(); Text(elapsedText("AI 提取中", startedAt)) } }
@@ -1694,6 +1706,13 @@ struct PaperView: View {
                     }
                     .buttonStyle(.borderedProminent).controlSize(.large)
                     .disabled(busy)
+                    if busy {
+                        Button("取消识别", role: .destructive) {
+                            workTask?.cancel()
+                            busy = false
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
                 }
                 if !error.isEmpty {
                     Text(error).foregroundColor(.red).font(.subheadline)
@@ -1788,8 +1807,11 @@ struct PaperView: View {
         savedMessage = ""
         do {
             questions = try await state.api.paper(imageDatas: datas)
+        } catch is CancellationError {
         } catch {
-            self.error = error.localizedDescription
+            if !Task.isCancelled {
+                self.error = error.localizedDescription
+            }
         }
         busy = false
     }
