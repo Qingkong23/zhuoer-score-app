@@ -148,6 +148,14 @@ struct AnalyzeResponse: Codable { var result: RecognizedQuestion }
 struct PaperQuestion: Codable, Hashable {
     var no: String
     var text: String
+    var figureDescription: String?
+    var figureBox: [Double]?
+    var figure: String?
+    enum CodingKeys: String, CodingKey {
+        case no, text, figure
+        case figureDescription = "figure_description"
+        case figureBox = "figure_box"
+    }
 }
 
 struct PaperResponse: Codable { var questions: [PaperQuestion] }
@@ -1571,6 +1579,8 @@ struct PaperView: View {
                                 .frame(minHeight: 60)
                                 .overlay(RoundedRectangle(cornerRadius: 10)
                                     .stroke(Color(.separator), lineWidth: 1))
+                            FigureView(figure: questions[idx].figure,
+                                       description: questions[idx].figureDescription)
                         }
                         .padding(12)
                         .background(Color(.secondarySystemBackground))
