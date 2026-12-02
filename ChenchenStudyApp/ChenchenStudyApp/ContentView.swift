@@ -335,11 +335,13 @@ struct AIKeyBody: Codable {
     var password: String
     var groqApiKey: String
     var zhipuApiKey: String
+    var tencentApiKey: String
     var aiProvider: String
     enum CodingKeys: String, CodingKey {
         case password
         case groqApiKey = "groq_api_key"
         case zhipuApiKey = "zhipu_api_key"
+        case tencentApiKey = "tencent_api_key"
         case aiProvider = "ai_provider"
     }
 }
@@ -428,11 +430,13 @@ extension APIClient {
     func knowledge() async throws -> KnowledgeResponse { try await get("/api/knowledge") }
     func schedule() async throws -> ScheduleResponse { try await get("/api/schedule") }
     func updateAIKey(password: String, groqKey: String,
-                     zhipuKey: String, provider: String) async throws -> AIStatusResponse {
+                     zhipuKey: String, tencentKey: String,
+                     provider: String) async throws -> AIStatusResponse {
         try await send("/api/settings/ai-key", method: "POST",
                        body: AIKeyBody(password: password,
                                        groqApiKey: groqKey,
                                        zhipuApiKey: zhipuKey,
+                                       tencentApiKey: tencentKey,
                                        aiProvider: provider))
     }
 }
@@ -1220,7 +1224,7 @@ struct EditMistakeView: View {
                 Picker("科目", selection: $subject) {
                     ForEach(subjects, id: \.self) { Text($0).tag($0) }
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.menu)
             }
             Section("题目") {
                 TextEditor(text: $question).frame(minHeight: 90)
@@ -2083,7 +2087,7 @@ struct MineView: View {
             }
             Section("AI") {
                 if let aiStatus {
-                    ForEach(["zhipu", "groq"], id: \.self) { name in
+                    ForEach(["zhipu", "tencent", "groq"], id: \.self) { name in
                         if let provider = aiStatus.providers?[name] {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -2100,7 +2104,7 @@ struct MineView: View {
                     HStack {
                         Text("优先使用")
                         Spacer()
-                        Text(aiStatus.provider == "groq" ? "Groq" : "智谱")
+                        Text(aiStatus.provider == "groq" ? "Groq" : (aiStatus.provider == "tencent" ? "腾讯云" : "智谱"))
                             .foregroundColor(.secondary)
                     }
                 } else {
@@ -2163,6 +2167,7 @@ struct AIKeyView: View {
     @Environment(\.dismiss) var dismiss
     @State private var password = ""
     @State private var zhipuKey = ""
+    @State private var tencentKey = ""
     @State private var groqKey = ""
     @State private var provider = "auto"
     @State private var busy = false
@@ -2172,7 +2177,7 @@ struct AIKeyView: View {
     var body: some View {
         Form {
             Section {
-                Text("两个 Key 都可保存，优先模型失败时自动切到另一个。Key 直接保存到服务器，不会出现在聊天里。")
+                Text("三个 Key 都可保存，优先模型失败时自动切到下一个。Key 直接保存到服务器，不会出现在聊天里。")
                     .font(.subheadline).foregroundColor(.secondary)
                 SecureField("当前登录密码", text: $password)
             }
@@ -2180,12 +2185,16 @@ struct AIKeyView: View {
                 Picker("优先使用", selection: $provider) {
                     Text("自动（智谱优先）").tag("auto")
                     Text("智谱优先").tag("zhipu")
+                    Text("腾讯云优先").tag("tencent")
                     Text("Groq 优先").tag("groq")
                 }
                 .pickerStyle(.segmented)
             }
             Section("智谱 GLM-4.6V-Flash") {
                 SecureField("智谱 API Key（留空不改）", text: $zhipuKey)
+            }
+            Section("腾讯云 HY-Vision-2.0") {
+                SecureField("腾讯云 API Key（留空不改）", text: $tencentKey)
             }
             Section("Groq") {
                 SecureField("Groq API Key（留空不改）", text: $groqKey)
@@ -2223,10 +2232,12 @@ struct AIKeyView: View {
         do {
             _ = try await state.api.updateAIKey(
                 password: password, groqKey: groqKey,
-                zhipuKey: zhipuKey, provider: provider)
+                zhipuKey: zhipuKey, tencentKey: tencentKey,
+                provider: provider)
             success = "AI 设置已更新"
             groqKey = ""
             zhipuKey = ""
+            tencentKey = ""
         } catch {
             self.error = error.localizedDescription
         }
