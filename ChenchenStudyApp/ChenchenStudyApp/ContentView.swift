@@ -169,6 +169,7 @@ struct PaperResponse: Codable { var questions: [PaperQuestion] }
 struct QuestionBox: Codable, Hashable {
     var no: String
     var box: [Double]
+    var wrong: Bool?
 }
 struct BoxPage: Codable, Hashable {
     var original: String
@@ -1758,7 +1759,7 @@ struct BoxSelectView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 10) {
-                Text("已自动框选题目，支持点击多选")
+                Text("已自动框选题目，带红叉/扣分的已预选，支持点击多选")
                     .font(.caption).foregroundColor(.secondary)
                 if pages.count > 1 {
                     Picker("页", selection: $pageIndex) {
@@ -1919,6 +1920,12 @@ struct BoxSelectView: View {
             let datas = images.compactMap { jpegData($0) }
             pages = try await state.api.boxes(imageDatas: datas,
                                               provider: provider)
+            for (pi, page) in pages.enumerated() {
+                for (idx, qb) in page.boxes.enumerated()
+                where qb.wrong == true {
+                    selected.insert(key(pi, idx))
+                }
+            }
             if pages.allSatisfy({ $0.boxes.isEmpty }) {
                 error = "没有自动框到题目，可用手动框题拖框"
                 manualMode = true
