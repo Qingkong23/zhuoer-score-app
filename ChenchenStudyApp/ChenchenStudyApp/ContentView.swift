@@ -396,6 +396,9 @@ struct AIKeyBody: Codable {
     }
 }
 struct OKResponse: Codable { var ok: Bool }
+struct ChatMessageBody: Codable { var role: String; var content: String }
+struct ChatBody: Codable { var messages: [ChatMessageBody] }
+struct ChatResponse: Codable { var ok: Bool; var reply: String }
 
 extension APIClient {
     func login(username: String, password: String) async throws -> AuthResponse {
@@ -468,6 +471,11 @@ extension APIClient {
         return resp.pages
     }
 
+    func chat(_ messages: [ChatMessageBody]) async throws -> String {
+        let resp: ChatResponse = try await send(
+            "/api/ai/chat", method: "POST", body: ChatBody(messages: messages))
+        return resp.reply
+    }
     func saveBoxes(_ body: SaveBoxesBody) async throws -> OKResponse {
         try await send("/api/ai/save-boxes", method: "POST", body: body)
     }
@@ -639,8 +647,8 @@ struct MainTabView: View {
                 .tabItem { Label("错题", systemImage: "book.closed.fill") }
             NavigationStack { CaptureView() }
                 .tabItem { Label("拍照", systemImage: "camera.fill") }
-            NavigationStack { ReviewView() }
-                .tabItem { Label("复习", systemImage: "arrow.triangle.2.circlepath") }
+            NavigationStack { ChatView() }
+                .tabItem { Label("AI对话", systemImage: "bubble.left.and.bubble.right.fill") }
             NavigationStack { MineView() }
                 .tabItem { Label("我的", systemImage: "person.crop.circle.fill") }
         }
@@ -896,6 +904,133 @@ func jpegData(_ image: UIImage) -> Data? {
 
 // MARK: - Home
 
+
+struct ChatBubble: Identifiable {
+    var id = UUID()
+    var role: String
+    var content: String
+}
+
+struct ChatView: View {
+    @EnvironmentObject var state: AppState
+    @State private var messages: [ChatBubble] = []
+    @State private var input = ""
+    @State private var busy = false
+    @State private var error = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if messages.isEmpty {
+                            Text("今天想学点什么？")
+                                .font(.title.bold()).padding(.top, 30)
+                            pill("讲解一道数学题", "pencil.line") {
+                                input = "请讲解一道数学题："
+                            }
+                            pill("备考准备", "calendar.badge.clock") {
+                                send("帮我做一个备考复习计划")
+                            }
+                            pill("翻译", "book.fill") {
+                                input = "请翻译："
+                            }
+                        }
+                        ForEach(messages) { m in
+                            HStack {
+                                if m.role == "user" { Spacer() }
+                                Text(m.content)
+                                    .padding(12)
+                                    .background(m.role == "user"
+                                                ? orange
+                                                : Color(.secondarySystemBackground))
+                                    .foregroundColor(m.role == "user"
+                                                     ? .white : .primary)
+                                    .cornerRadius(16)
+                                if m.role != "user" { Spacer() }
+                            }
+                            .id(m.id)
+                        }
+                        if busy {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("思考中…").foregroundColor(.secondary)
+                            }
+                        }
+                        if !error.isEmpty {
+                            Text(error).foregroundColor(.red).font(.subheadline)
+                        }
+                    }
+                    .padding()
+                }
+                .onChange(of: messages.count) { _ in
+                    if let last = messages.last {
+                        proxy.scrollTo(last.id, anchor: .bottom)
+                    }
+                }
+            }
+            HStack(spacing: 10) {
+                TextField("有什么想了解的吗？", text: $input, axis: .vertical)
+                    .lineLimit(1...4)
+                    .padding(12)
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(22)
+                Button {
+                    send(input)
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 34))
+                        .foregroundColor(input.trimmingCharacters(
+                            in: .whitespaces).isEmpty || busy
+                            ? .gray : orange)
+                }
+                .disabled(busy || input.trimmingCharacters(
+                    in: .whitespaces).isEmpty)
+            }
+            .padding()
+        }
+        .navigationTitle("AI对话")
+    }
+
+    private func pill(_ title: String, _ icon: String,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon).foregroundColor(orange)
+                Text(title).font(.headline).foregroundColor(.primary)
+                Image(systemName: "arrow.up.right")
+                    .foregroundColor(.secondary)
+            }
+            .padding(.horizontal, 18).padding(.vertical, 14)
+            .background(Color(.secondarySystemBackground))
+            .cornerRadius(28)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func send(_ text: String) {
+        let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, !busy else { return }
+        input = ""
+        error = ""
+        messages.append(ChatBubble(role: "user", content: q))
+        busy = true
+        Task {
+            do {
+                let history = messages.map {
+                    ChatMessageBody(role: $0.role, content: $0.content)
+                }
+                let reply = try await state.api.chat(history)
+                messages.append(ChatBubble(role: "assistant",
+                                           content: reply))
+            } catch {
+                self.error = error.localizedDescription
+            }
+            busy = false
+        }
+    }
+}
+
 struct HomeView: View {
     @EnvironmentObject var state: AppState
     @State private var dashboard: DashboardResponse?
@@ -952,6 +1087,7 @@ struct HomeView: View {
                         ToolLink(title: "拍卷子", icon: "doc.text.viewfinder", color: .teal) { PaperView() }
                         ToolLink(title: "考试模式", icon: "pencil.and.list.clipboard", color: .purple) { ExamView() }
                         ToolLink(title: "复习日程", icon: "calendar", color: .pink) { ScheduleView() }
+                        ToolLink(title: "复习", icon: "arrow.triangle.2.circlepath", color: .green) { ReviewView() }
                         ToolLink(title: "手动添加", icon: "plus.circle.fill", color: orange) { EditMistakeView(mistake: nil) }
                     }
 
