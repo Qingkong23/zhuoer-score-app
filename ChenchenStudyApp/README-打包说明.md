@@ -5,5 +5,5 @@
 - App 名称：晨晨学习专用
 - Bundle ID：`cn.zhuoerx.cuoti`
 - 版本：2.0
-- 最低系统：iOS 15
+- 最低系统：iOS 16
 - 构建：GitHub Actions macOS 云端构建未签名 IPA，再用 SideStore/LiveContainer 自签侧载。

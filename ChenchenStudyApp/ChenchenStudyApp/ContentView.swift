@@ -524,7 +524,7 @@ struct LoginView: View {
             state.username = resp.username
             state.loggedIn = true
         } catch {
-            self.error = error.localizedDescription
+            self.self.error = error.localizedDescription
         }
         busy = false
     }
@@ -766,7 +766,7 @@ struct HomeView: View {
             dashboard = try await state.api.dashboard()
             error = ""
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
     }
 }
@@ -890,7 +890,7 @@ struct MistakesView: View {
             items = try await state.api.mistakes(subject: subject, status: status, query: query)
             error = ""
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
         loading = false
     }
@@ -900,7 +900,7 @@ struct MistakesView: View {
             try await state.api.delete(id: m.id)
             items.removeAll { $0.id == m.id }
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
     }
 
@@ -911,7 +911,7 @@ struct MistakesView: View {
                 items[idx] = updated
             }
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
     }
 }
@@ -1083,7 +1083,7 @@ struct MistakeDetailView: View {
             variants = resp.variants
             error = ""
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
     }
 
@@ -1091,7 +1091,7 @@ struct MistakeDetailView: View {
         do {
             mistake = try await state.api.toggleMaster(id: id)
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
     }
 
@@ -1102,7 +1102,7 @@ struct MistakeDetailView: View {
             variants.append(contentsOf: new)
             error = ""
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
         busy = false
     }
@@ -1112,7 +1112,7 @@ struct MistakeDetailView: View {
             try await state.api.delete(id: id)
             dismiss()
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
     }
 }
@@ -1224,7 +1224,7 @@ struct EditMistakeView: View {
             errorCause = r.errorCause
             kpsText = r.knowledgePoints.joined(separator: "、")
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
         analyzing = false
     }
@@ -1252,7 +1252,7 @@ struct EditMistakeView: View {
             }
             dismiss()
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
         busy = false
     }
@@ -1359,7 +1359,7 @@ struct CaptureView: View {
             questions = resp.questions
             photoName = resp.photo
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
         busy = false
     }
@@ -1375,7 +1375,7 @@ struct CaptureView: View {
             photoName = ""
             image = nil
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
         busy = false
     }
@@ -1529,7 +1529,7 @@ struct PaperView: View {
         do {
             questions = try await state.api.paper(imageData: data)
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
         busy = false
     }
@@ -1543,7 +1543,7 @@ struct PaperView: View {
                 body: PaperPDFBody(title: title, questions: questions),
                 filename: "\(title).pdf")
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
         busy = false
     }
@@ -1673,7 +1673,7 @@ struct ReviewView: View {
             doneCount = 0
             error = ""
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
         loading = false
     }
@@ -1685,7 +1685,7 @@ struct ReviewView: View {
             index += 1
             revealed = false
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
     }
 }
@@ -1800,7 +1800,7 @@ struct ExamView: View {
                 error = "暂无待复习错题可组卷"
             }
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
         busy = false
     }
@@ -1853,7 +1853,7 @@ struct ScheduleView: View {
             schedule = try await state.api.schedule()
             error = ""
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
     }
 }
@@ -1904,7 +1904,7 @@ struct KnowledgeView: View {
             do {
                 knowledge = try await state.api.knowledge().knowledge
             } catch {
-                error = error.localizedDescription
+                self.error = error.localizedDescription
             }
         }
     }
@@ -1977,7 +1977,7 @@ struct PrintView: View {
             shareURL = try await state.api.download(
                 path, filename: withAnswers ? "错题本.pdf" : "错题卷.pdf")
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
         busy = false
     }
@@ -2059,7 +2059,7 @@ struct MineView: View {
         do {
             aiStatus = try await state.api.aiStatus()
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
     }
 
@@ -2115,7 +2115,7 @@ struct AIKeyView: View {
             success = "Groq API Key 已更新"
             key = ""
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
         busy = false
     }
