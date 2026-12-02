@@ -299,12 +299,16 @@ final class APIClient: ObservableObject {
         try await upload(_: path, imageDatas: [imageData])
     }
 
-    func upload<T: Decodable>(_ path: String, imageDatas: [Data]) async throws -> T {
+    func upload<T: Decodable>(_ path: String, imageDatas: [Data],
+                              provider: String = "auto") async throws -> T {
         let boundary = "Boundary-\(UUID().uuidString)"
         var req = makeRequest(path, method: "POST")
         req.setValue("multipart/form-data; boundary=\(boundary)",
                      forHTTPHeaderField: "Content-Type")
         var body = Data()
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append("Content-Disposition: form-data; name=\"provider\"\r\n\r\n".data(using: .utf8)!)
+        body.append("\(provider)\r\n".data(using: .utf8)!)
         for (i, imageData) in imageDatas.enumerated() {
             body.append("--\(boundary)\r\n".data(using: .utf8)!)
             body.append("Content-Disposition: form-data; name=\"photo\"; filename=\"page\(i + 1).jpg\"\r\n".data(using: .utf8)!)
@@ -427,8 +431,10 @@ extension APIClient {
         return resp.items
     }
     func aiStatus() async throws -> AIStatusResponse { try await get("/api/ai/status") }
-    func recognize(imageDatas: [Data]) async throws -> RecognizeResponse {
-        try await upload("/api/ai/recognize", imageDatas: imageDatas)
+    func recognize(imageDatas: [Data],
+                   provider: String) async throws -> RecognizeResponse {
+        try await upload("/api/ai/recognize", imageDatas: imageDatas,
+                         provider: provider)
     }
     func saveRecognized(_ body: SaveRecognizedBody) async throws -> OKResponse {
         try await send("/api/ai/save-recognized", method: "POST", body: body)
@@ -444,8 +450,10 @@ extension APIClient {
             "/api/ai/variants", method: "POST", body: VariantsBody(mistakeId: id))
         return resp.variants
     }
-    func paper(imageDatas: [Data]) async throws -> [PaperQuestion] {
-        let resp: PaperResponse = try await upload("/api/ai/paper", imageDatas: imageDatas)
+    func paper(imageDatas: [Data],
+               provider: String) async throws -> [PaperQuestion] {
+        let resp: PaperResponse = try await upload(
+            "/api/ai/paper", imageDatas: imageDatas, provider: provider)
         return resp.questions
     }
     func knowledge() async throws -> KnowledgeResponse { try await get("/api/knowledge") }
@@ -739,6 +747,23 @@ struct MultiImagePicker: UIViewControllerRepresentable {
                     }
                 }
             }
+        }
+    }
+}
+
+struct APIProviderPicker: View {
+    @AppStorage("apiProvider") var provider = "auto"
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("识别 API（手动选定后只用这一家，不自动切换）")
+                .font(.caption).foregroundColor(.secondary)
+            Picker("识别 API", selection: $provider) {
+                Text("自动").tag("auto")
+                Text("腾讯云").tag("tencent")
+                Text("智谱").tag("zhipu")
+                Text("Groq").tag("groq")
+            }
+            .pickerStyle(.segmented)
         }
     }
 }
@@ -1463,6 +1488,7 @@ struct EditMistakeView: View {
 
 struct CaptureView: View {
     @EnvironmentObject var state: AppState
+    @AppStorage("apiProvider") var apiProvider = "auto"
     @State private var images: [UIImage] = []
     @State private var cameraImage: UIImage?
     @State private var showCamera = false
@@ -1480,6 +1506,7 @@ struct CaptureView: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text("拍下错题，AI 自动拆题、给正确答案和解析。一道题跨两页时，按顺序添加两页照片，AI 会自动拼接成一道题（最多 4 页）")
                     .foregroundColor(.secondary)
+                APIProviderPicker()
                 HStack(spacing: 12) {
                     Button { showCamera = true } label: {
                         Label(images.isEmpty ? "拍照" : "再拍一页", systemImage: "camera.fill")
@@ -1578,7 +1605,8 @@ struct CaptureView: View {
         error = ""
         savedMessage = ""
         do {
-            let resp = try await state.api.recognize(imageDatas: datas)
+            let resp = try await state.api.recognize(imageDatas: datas,
+                                                     provider: apiProvider)
             questions = resp.questions
             photoName = resp.photo
         } catch is CancellationError {
@@ -1657,6 +1685,7 @@ struct RecognizedCard: View {
 
 struct PaperView: View {
     @EnvironmentObject var state: AppState
+    @AppStorage("apiProvider") var apiProvider = "auto"
     @State private var images: [UIImage] = []
     @State private var cameraImage: UIImage?
     @State private var showCamera = false
@@ -1677,6 +1706,7 @@ struct PaperView: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text("拍下做过的卷子，AI 只留印刷题目，去掉手写和批改痕迹。一道题跨两页时按顺序添加两页，AI 会自动拼接（最多 4 页）。识别后先存入错题本，再生成 PDF")
                     .foregroundColor(.secondary)
+                APIProviderPicker()
                 HStack(spacing: 12) {
                     Button { showCamera = true } label: {
                         Label(images.isEmpty ? "拍照" : "再拍一页", systemImage: "camera.fill")
@@ -1806,7 +1836,8 @@ struct PaperView: View {
         saved = false
         savedMessage = ""
         do {
-            questions = try await state.api.paper(imageDatas: datas)
+            questions = try await state.api.paper(imageDatas: datas,
+                                                  provider: apiProvider)
         } catch is CancellationError {
         } catch {
             if !Task.isCancelled {
