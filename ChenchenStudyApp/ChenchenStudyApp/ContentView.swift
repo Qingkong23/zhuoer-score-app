@@ -32,6 +32,8 @@ struct Mistake: Codable, Identifiable, Hashable {
     var nextReviewDate: String?
     var lastReviewedAt: String?
     var photo: String
+    var figure: String?
+    var figureDescription: String?
     var createdAt: String
     var due: Bool
 
@@ -46,6 +48,8 @@ struct Mistake: Codable, Identifiable, Hashable {
         case nextReviewDate = "next_review_date"
         case lastReviewedAt = "last_reviewed_at"
         case createdAt = "created_at"
+        case figure
+        case figureDescription = "figure_description"
     }
 }
 
@@ -95,7 +99,18 @@ struct ItemsResponse: Codable { var items: [Mistake] }
 struct MistakeResponse: Codable { var mistake: Mistake }
 struct DetailResponse: Codable { var mistake: Mistake; var variants: [Variant] }
 struct AuthResponse: Codable { var username: String }
-struct AIStatusResponse: Codable { var configured: Bool; var model: String }
+struct AIProviderStatus: Codable, Hashable {
+    var configured: Bool
+    var model: String
+    var label: String
+}
+
+struct AIStatusResponse: Codable {
+    var configured: Bool
+    var model: String
+    var provider: String?
+    var providers: [String: AIProviderStatus]?
+}
 struct GradeResponse: Codable { var mistake: Mistake; var stats: Stats }
 struct VariantsResponse: Codable { var variants: [Variant] }
 
@@ -107,14 +122,19 @@ struct RecognizedQuestion: Codable, Hashable {
     var analysisSteps: [String]
     var errorCause: String
     var knowledgePoints: [String]
+    var figureDescription: String?
+    var figureBox: [Double]?
+    var figure: String?
 
     enum CodingKeys: String, CodingKey {
-        case subject, question
+        case subject, question, figure
         case myAnswer = "my_answer"
         case correctAnswer = "correct_answer"
         case analysisSteps = "analysis_steps"
         case errorCause = "error_cause"
         case knowledgePoints = "knowledge_points"
+        case figureDescription = "figure_description"
+        case figureBox = "figure_box"
     }
 }
 
@@ -168,6 +188,7 @@ struct MistakeInput: Codable {
     var errorCause: String
     var knowledgePoints: [String]
     var source: String
+    var figureDescription: String
 
     enum CodingKeys: String, CodingKey {
         case subject, question, source
@@ -176,6 +197,7 @@ struct MistakeInput: Codable {
         case analysisSteps = "analysis_steps"
         case errorCause = "error_cause"
         case knowledgePoints = "knowledge_points"
+        case figureDescription = "figure_description"
     }
 }
 
@@ -310,10 +332,15 @@ struct AnalyzeBody: Codable {
     }
 }
 struct AIKeyBody: Codable {
-    var password: String; var aiApiKey: String
+    var password: String
+    var groqApiKey: String
+    var zhipuApiKey: String
+    var aiProvider: String
     enum CodingKeys: String, CodingKey {
         case password
-        case aiApiKey = "ai_api_key"
+        case groqApiKey = "groq_api_key"
+        case zhipuApiKey = "zhipu_api_key"
+        case aiProvider = "ai_provider"
     }
 }
 struct OKResponse: Codable { var ok: Bool }
@@ -400,9 +427,13 @@ extension APIClient {
     }
     func knowledge() async throws -> KnowledgeResponse { try await get("/api/knowledge") }
     func schedule() async throws -> ScheduleResponse { try await get("/api/schedule") }
-    func updateAIKey(password: String, key: String) async throws -> AIStatusResponse {
+    func updateAIKey(password: String, groqKey: String,
+                     zhipuKey: String, provider: String) async throws -> AIStatusResponse {
         try await send("/api/settings/ai-key", method: "POST",
-                       body: AIKeyBody(password: password, aiApiKey: key))
+                       body: AIKeyBody(password: password,
+                                       groqApiKey: groqKey,
+                                       zhipuApiKey: zhipuKey,
+                                       aiProvider: provider))
     }
 }
 
@@ -974,6 +1005,8 @@ struct MistakeDetailView: View {
                         .cornerRadius(14)
                     }
                     DetailSection(title: "题目", text: m.question)
+                    FigureView(figure: m.figure,
+                               description: m.figureDescription)
                     if !m.myAnswer.isEmpty {
                         DetailSection(title: "我的错答", text: m.myAnswer, color: .red)
                     }
@@ -1139,6 +1172,30 @@ struct DetailSection: View {
     }
 }
 
+struct FigureView: View {
+    @EnvironmentObject var state: AppState
+    var figure: String?
+    var description: String?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let figure, let url = state.api.photoURL(figure) {
+                AsyncImage(url: url) { image in
+                    image.resizable().scaledToFit()
+                } placeholder: {
+                    ProgressView().frame(maxWidth: .infinity).padding()
+                }
+                .frame(maxWidth: .infinity, maxHeight: 440)
+                .background(Color.white)
+                .cornerRadius(14)
+            }
+            if let description, !description.isEmpty {
+                Text("配图：\(description)")
+                    .font(.subheadline).foregroundColor(.secondary)
+            }
+        }
+    }
+}
+
 struct EditMistakeView: View {
     @EnvironmentObject var state: AppState
     @Environment(\.dismiss) var dismiss
@@ -1146,6 +1203,7 @@ struct EditMistakeView: View {
 
     @State private var subject = "数学"
     @State private var question = ""
+    @State private var figureDescription = ""
     @State private var myAnswer = ""
     @State private var correctAnswer = ""
     @State private var stepsText = ""
@@ -1166,6 +1224,9 @@ struct EditMistakeView: View {
             }
             Section("题目") {
                 TextEditor(text: $question).frame(minHeight: 90)
+            }
+            Section("配图内容（有图时填写）") {
+                TextEditor(text: $figureDescription).frame(minHeight: 60)
             }
             Section("答案") {
                 TextField("我的错答", text: $myAnswer, axis: .vertical)
@@ -1210,6 +1271,7 @@ struct EditMistakeView: View {
             if let m = mistake {
                 subject = m.subject
                 question = m.question
+                figureDescription = m.figureDescription ?? ""
                 myAnswer = m.myAnswer
                 correctAnswer = m.correctAnswer
                 stepsText = m.analysisSteps.joined(separator: "\n")
@@ -1249,7 +1311,8 @@ struct EditMistakeView: View {
             knowledgePoints: kpsText.split(whereSeparator: { "、,，".contains($0) }).map {
                 $0.trimmingCharacters(in: .whitespaces)
             }.filter { !$0.isEmpty },
-            source: source)
+            source: source,
+            figureDescription: figureDescription)
         do {
             if let m = mistake {
                 _ = try await state.api.update(id: m.id, input)
@@ -1411,6 +1474,8 @@ struct RecognizedCard: View {
             TextEditor(text: $question.question).frame(minHeight: 70)
                 .overlay(RoundedRectangle(cornerRadius: 10)
                     .stroke(Color(.separator), lineWidth: 1))
+            FigureView(figure: question.figure,
+                       description: question.figureDescription)
             TextField("我的错答", text: $question.myAnswer, axis: .vertical)
             TextField("正确答案", text: $question.correctAnswer, axis: .vertical)
             if !question.analysisSteps.isEmpty {
@@ -1616,6 +1681,8 @@ struct ReviewView: View {
                                 .foregroundColor(.secondary)
                         }
                         Text(m.question).font(.title3)
+                        FigureView(figure: m.figure,
+                                   description: m.figureDescription)
                         if revealed {
                             Divider()
                             if !m.correctAnswer.isEmpty {
@@ -1760,6 +1827,8 @@ struct ExamView: View {
                             }
                         }
                         Text(m.question)
+                        FigureView(figure: m.figure,
+                                   description: m.figureDescription)
                         if revealed.contains(m.id) {
                             if !m.correctAnswer.isEmpty {
                                 Text("正确答案：\(m.correctAnswer)")
@@ -2013,25 +2082,35 @@ struct MineView: View {
                 .padding(.vertical, 6)
             }
             Section("AI") {
-                HStack {
-                    Text("Groq 识别")
-                    Spacer()
-                    if let aiStatus {
-                        Text(aiStatus.configured ? "已配置" : "未配置")
-                            .foregroundColor(aiStatus.configured ? .green : .red)
-                    } else {
+                if let aiStatus {
+                    ForEach(["zhipu", "groq"], id: \.self) { name in
+                        if let provider = aiStatus.providers?[name] {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(provider.label)
+                                    Text(provider.model)
+                                        .font(.caption).foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                Text(provider.configured ? "已配置" : "未配置")
+                                    .foregroundColor(provider.configured ? .green : .red)
+                            }
+                        }
+                    }
+                    HStack {
+                        Text("优先使用")
+                        Spacer()
+                        Text(aiStatus.provider == "groq" ? "Groq" : "智谱")
+                            .foregroundColor(.secondary)
+                    }
+                } else {
+                    HStack {
+                        Text("AI 识别")
+                        Spacer()
                         ProgressView()
                     }
                 }
-                if let aiStatus {
-                    HStack {
-                        Text("模型")
-                        Spacer()
-                        Text(aiStatus.model).foregroundColor(.secondary)
-                            .font(.subheadline)
-                    }
-                }
-                Button("更换 Groq API Key") { showAIKey = true }
+                Button("AI 设置") { showAIKey = true }
             }
             Section("工具") {
                 NavigationLink { KnowledgeView() } label: {
@@ -2083,7 +2162,9 @@ struct AIKeyView: View {
     @EnvironmentObject var state: AppState
     @Environment(\.dismiss) var dismiss
     @State private var password = ""
-    @State private var key = ""
+    @State private var zhipuKey = ""
+    @State private var groqKey = ""
+    @State private var provider = "auto"
     @State private var busy = false
     @State private var error = ""
     @State private var success = ""
@@ -2091,10 +2172,23 @@ struct AIKeyView: View {
     var body: some View {
         Form {
             Section {
-                Text("Key 直接保存到服务器，不会出现在聊天里")
+                Text("两个 Key 都可保存，优先模型失败时自动切到另一个。Key 直接保存到服务器，不会出现在聊天里。")
                     .font(.subheadline).foregroundColor(.secondary)
                 SecureField("当前登录密码", text: $password)
-                SecureField("新的 Groq API Key", text: $key)
+            }
+            Section("优先使用") {
+                Picker("优先使用", selection: $provider) {
+                    Text("自动（智谱优先）").tag("auto")
+                    Text("智谱优先").tag("zhipu")
+                    Text("Groq 优先").tag("groq")
+                }
+                .pickerStyle(.segmented)
+            }
+            Section("智谱 GLM-4.6V-Flash") {
+                SecureField("智谱 API Key（留空不改）", text: $zhipuKey)
+            }
+            Section("Groq") {
+                SecureField("Groq API Key（留空不改）", text: $groqKey)
             }
             if !error.isEmpty {
                 Section { Text(error).foregroundColor(.red) }
@@ -2104,7 +2198,7 @@ struct AIKeyView: View {
             }
             Section {
                 Button("保存") { Task { await save() } }
-                    .disabled(busy || password.isEmpty || key.isEmpty)
+                    .disabled(busy || password.isEmpty)
             }
         }
         .navigationTitle("AI 设置")
@@ -2114,6 +2208,12 @@ struct AIKeyView: View {
                 Button("关闭") { dismiss() }
             }
         }
+        .task {
+            if let status = try? await state.api.aiStatus(),
+               let current = status.provider {
+                provider = current
+            }
+        }
     }
 
     private func save() async {
@@ -2121,9 +2221,12 @@ struct AIKeyView: View {
         error = ""
         success = ""
         do {
-            _ = try await state.api.updateAIKey(password: password, key: key)
-            success = "Groq API Key 已更新"
-            key = ""
+            _ = try await state.api.updateAIKey(
+                password: password, groqKey: groqKey,
+                zhipuKey: zhipuKey, provider: provider)
+            success = "AI 设置已更新"
+            groqKey = ""
+            zhipuKey = ""
         } catch {
             self.error = error.localizedDescription
         }
