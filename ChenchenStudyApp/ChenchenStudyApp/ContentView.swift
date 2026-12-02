@@ -821,16 +821,16 @@ func elapsedText(_ label: String, _ startedAt: Date?) -> String {
 }
 
 func jpegData(_ image: UIImage) -> Data? {
-    let maxSide: CGFloat = 1600
+    let maxSide: CGFloat = 1280
     let size = image.size
     if max(size.width, size.height) > maxSide {
         let scale = maxSide / max(size.width, size.height)
         let newSize = CGSize(width: size.width * scale, height: size.height * scale)
         let renderer = UIGraphicsImageRenderer(size: newSize)
         let resized = renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: newSize)) }
-        return resized.jpegData(compressionQuality: 0.72)
+        return resized.jpegData(compressionQuality: 0.65)
     }
-    return image.jpegData(compressionQuality: 0.72)
+    return image.jpegData(compressionQuality: 0.65)
 }
 
 // MARK: - Home
