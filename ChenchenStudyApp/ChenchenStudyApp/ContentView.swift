@@ -1,141 +1,2122 @@
 import SwiftUI
-import WebKit
+import UIKit
 
-// 晨晨学习专用 App 壳：打开线上系统，数据与网页版完全共通（同一个服务器、同一个数据库）
-private let homeURL = URL(string: "https://cuoti.zhuoerx.cn")!
-private let allowedHosts: Set<String> = ["cuoti.zhuoerx.cn"]
+// 晨晨学习专用原生 App：SwiftUI 界面，数据连 cuoti.zhuoerx.cn，与网页版共通。
+private let subjects = ["语文", "数学", "英语", "科学"]
+private let orange = Color(red: 0.96, green: 0.51, blue: 0.12)
+
+func subjectColor(_ subject: String) -> Color {
+    switch subject {
+    case "语文": return .pink
+    case "数学": return .blue
+    case "英语": return .purple
+    case "科学": return .green
+    default: return orange
+    }
+}
+
+// MARK: - Models
+
+struct Mistake: Codable, Identifiable, Hashable {
+    var id: Int
+    var subject: String
+    var question: String
+    var myAnswer: String
+    var correctAnswer: String
+    var analysisSteps: [String]
+    var errorCause: String
+    var knowledgePoints: [String]
+    var source: String
+    var status: String
+    var reviewStage: Int
+    var nextReviewDate: String?
+    var lastReviewedAt: String?
+    var photo: String
+    var createdAt: String
+    var due: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, subject, question, source, status, photo, due
+        case myAnswer = "my_answer"
+        case correctAnswer = "correct_answer"
+        case analysisSteps = "analysis_steps"
+        case errorCause = "error_cause"
+        case knowledgePoints = "knowledge_points"
+        case reviewStage = "review_stage"
+        case nextReviewDate = "next_review_date"
+        case lastReviewedAt = "last_reviewed_at"
+        case createdAt = "created_at"
+    }
+}
+
+struct Variant: Codable, Identifiable, Hashable {
+    var id: Int
+    var question: String
+    var answer: String
+    var analysis: String
+}
+
+struct SubjectStats: Codable, Hashable {
+    var subject: String
+    var total: Int
+    var mastered: Int
+    var pending: Int
+    var due: Int
+    var rate: Int
+}
+
+struct Stats: Codable, Hashable {
+    var total: Int
+    var mastered: Int
+    var pending: Int
+    var due: Int
+    var rate: Int
+    var streak: Int
+    var weekReviews: Int
+    var subjects: [SubjectStats]
+
+    enum CodingKeys: String, CodingKey {
+        case total, mastered, pending, due, rate, streak, subjects
+        case weekReviews = "week_reviews"
+    }
+}
+
+struct DashboardResponse: Codable {
+    var stats: Stats
+    var recent: [Mistake]
+    var dueList: [Mistake]
+    enum CodingKeys: String, CodingKey {
+        case stats, recent
+        case dueList = "due_list"
+    }
+}
+
+struct ItemsResponse: Codable { var items: [Mistake] }
+struct MistakeResponse: Codable { var mistake: Mistake }
+struct DetailResponse: Codable { var mistake: Mistake; var variants: [Variant] }
+struct AuthResponse: Codable { var username: String }
+struct AIStatusResponse: Codable { var configured: Bool; var model: String }
+struct GradeResponse: Codable { var mistake: Mistake; var stats: Stats }
+struct VariantsResponse: Codable { var variants: [Variant] }
+
+struct RecognizedQuestion: Codable, Hashable {
+    var subject: String
+    var question: String
+    var myAnswer: String
+    var correctAnswer: String
+    var analysisSteps: [String]
+    var errorCause: String
+    var knowledgePoints: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case subject, question
+        case myAnswer = "my_answer"
+        case correctAnswer = "correct_answer"
+        case analysisSteps = "analysis_steps"
+        case errorCause = "error_cause"
+        case knowledgePoints = "knowledge_points"
+    }
+}
+
+struct RecognizeResponse: Codable {
+    var questions: [RecognizedQuestion]
+    var photo: String
+}
+
+struct AnalyzeResponse: Codable { var result: RecognizedQuestion }
+
+struct PaperQuestion: Codable, Hashable {
+    var no: String
+    var text: String
+}
+
+struct PaperResponse: Codable { var questions: [PaperQuestion] }
+
+struct KnowledgeCard: Codable, Hashable {
+    var title: String
+    var body: String
+    var note: String
+}
+
+struct KnowledgeResponse: Codable {
+    var subjects: [String]
+    var knowledge: [String: [KnowledgeCard]]
+}
+
+struct ScheduleDay: Codable, Hashable {
+    var date: String
+    var label: String
+    var weekday: String
+    var count: Int
+}
+
+struct ScheduleResponse: Codable {
+    var days: [ScheduleDay]
+    var dueList: [Mistake]
+    enum CodingKeys: String, CodingKey {
+        case days
+        case dueList = "due_list"
+    }
+}
+
+struct MistakeInput: Codable {
+    var subject: String
+    var question: String
+    var myAnswer: String
+    var correctAnswer: String
+    var analysisSteps: [String]
+    var errorCause: String
+    var knowledgePoints: [String]
+    var source: String
+
+    enum CodingKeys: String, CodingKey {
+        case subject, question, source
+        case myAnswer = "my_answer"
+        case correctAnswer = "correct_answer"
+        case analysisSteps = "analysis_steps"
+        case errorCause = "error_cause"
+        case knowledgePoints = "knowledge_points"
+    }
+}
+
+struct SaveRecognizedBody: Codable {
+    var questions: [RecognizedQuestion]
+    var photo: String
+    var source: String
+}
+
+struct PaperPDFBody: Codable {
+    var title: String
+    var questions: [PaperQuestion]
+}
+
+// MARK: - API
+
+struct APIError: LocalizedError {
+    var message: String
+    var status: Int = 0
+    var errorDescription: String? { message }
+}
+
+@MainActor
+final class APIClient: ObservableObject {
+    static let shared = APIClient()
+    private let base = URL(string: "https://cuoti.zhuoerx.cn")!
+    private let session: URLSession
+
+    private init() {
+        let config = URLSessionConfiguration.default
+        config.httpCookieStorage = .shared
+        config.httpShouldSetCookies = true
+        config.timeoutIntervalForRequest = 180
+        config.timeoutIntervalForResource = 300
+        session = URLSession(configuration: config)
+    }
+
+    func photoURL(_ name: String) -> URL? {
+        guard !name.isEmpty else { return nil }
+        return base.appendingPathComponent("uploads").appendingPathComponent(name)
+    }
+
+    private func makeRequest(_ path: String, method: String) -> URLRequest {
+        var req = URLRequest(url: URL(string: path, relativeTo: base)!)
+        req.httpMethod = method
+        req.setValue("ChenchenStudyApp/2.0", forHTTPHeaderField: "User-Agent")
+        return req
+    }
+
+    private func check(_ data: Data, _ response: URLResponse) throws {
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError(message: "网络异常，请重试")
+        }
+        if (200..<300).contains(http.statusCode) { return }
+        var message = "请求失败（\(http.statusCode)）"
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let err = obj["error"] as? String {
+            message = err == "unauthorized" ? "登录已过期，请重新登录" : err
+        }
+        throw APIError(message: message, status: http.statusCode)
+    }
+
+    func get<T: Decodable>(_ path: String) async throws -> T {
+        let (data, resp) = try await session.data(for: makeRequest(path, method: "GET"))
+        try check(data, resp)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    func send<T: Decodable, B: Encodable>(_ path: String, method: String, body: B) async throws -> T {
+        var req = makeRequest(path, method: method)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(body)
+        let (data, resp) = try await session.data(for: req)
+        try check(data, resp)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    func sendEmpty<T: Decodable>(_ path: String, method: String) async throws -> T {
+        let (data, resp) = try await session.data(for: makeRequest(path, method: method))
+        try check(data, resp)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    func upload<T: Decodable>(_ path: String, imageData: Data) async throws -> T {
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var req = makeRequest(path, method: "POST")
+        req.setValue("multipart/form-data; boundary=\(boundary)",
+                     forHTTPHeaderField: "Content-Type")
+        var body = Data()
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append("Content-Disposition: form-data; name=\"photo\"; filename=\"photo.jpg\"\r\n".data(using: .utf8)!)
+        body.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+        body.append(imageData)
+        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        req.httpBody = body
+        let (data, resp) = try await session.data(for: req)
+        try check(data, resp)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    func download(_ path: String, filename: String) async throws -> URL {
+        let (data, resp) = try await session.data(for: makeRequest(path, method: "GET"))
+        try check(data, resp)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        try? FileManager.default.removeItem(at: url)
+        try data.write(to: url)
+        return url
+    }
+
+    func downloadPost<B: Encodable>(_ path: String, body: B, filename: String) async throws -> URL {
+        var req = makeRequest(path, method: "POST")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(body)
+        let (data, resp) = try await session.data(for: req)
+        try check(data, resp)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        try? FileManager.default.removeItem(at: url)
+        try data.write(to: url)
+        return url
+    }
+}
+
+struct LoginBody: Codable { var username: String; var password: String }
+struct GradeBody: Codable { var id: Int; var result: String }
+struct VariantsBody: Codable { var mistakeId: Int
+    enum CodingKeys: String, CodingKey { case mistakeId = "mistake_id" } }
+struct AnalyzeBody: Codable {
+    var subject: String; var question: String; var myAnswer: String
+    enum CodingKeys: String, CodingKey {
+        case subject, question
+        case myAnswer = "my_answer"
+    }
+}
+struct AIKeyBody: Codable {
+    var password: String; var aiApiKey: String
+    enum CodingKeys: String, CodingKey {
+        case password
+        case aiApiKey = "ai_api_key"
+    }
+}
+struct OKResponse: Codable { var ok: Bool }
+
+extension APIClient {
+    func login(username: String, password: String) async throws -> AuthResponse {
+        try await send("/api/auth/login", method: "POST",
+                       body: LoginBody(username: username, password: password))
+    }
+    func me() async throws -> AuthResponse { try await get("/api/auth/me") }
+    func logout() async throws -> OKResponse {
+        try await sendEmpty("/api/auth/logout", method: "POST")
+    }
+    func dashboard() async throws -> DashboardResponse { try await get("/api/dashboard") }
+    func mistakes(subject: String, status: String, query: String) async throws -> [Mistake] {
+        var comps = URLComponents()
+        comps.path = "/api/mistakes"
+        var items: [URLQueryItem] = []
+        if !subject.isEmpty { items.append(URLQueryItem(name: "subject", value: subject)) }
+        if !status.isEmpty { items.append(URLQueryItem(name: "status", value: status)) }
+        if !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }
+        comps.queryItems = items.isEmpty ? nil : items
+        let resp: ItemsResponse = try await get(comps.string ?? "/api/mistakes")
+        return resp.items
+    }
+    func detail(id: Int) async throws -> DetailResponse {
+        try await get("/api/mistakes/\(id)")
+    }
+    func create(_ input: MistakeInput) async throws -> Mistake {
+        let resp: MistakeResponse = try await send("/api/mistakes", method: "POST", body: input)
+        return resp.mistake
+    }
+    func update(id: Int, _ input: MistakeInput) async throws -> Mistake {
+        let resp: MistakeResponse = try await send("/api/mistakes/\(id)", method: "PUT", body: input)
+        return resp.mistake
+    }
+    func delete(id: Int) async throws {
+        let _: OKResponse = try await sendEmpty("/api/mistakes/\(id)", method: "DELETE")
+    }
+    func toggleMaster(id: Int) async throws -> Mistake {
+        let resp: MistakeResponse = try await sendEmpty("/api/mistakes/\(id)/master", method: "POST")
+        return resp.mistake
+    }
+    func reviewQueue(subject: String) async throws -> [Mistake] {
+        var path = "/api/review/queue?scope=due"
+        if !subject.isEmpty {
+            path += "&subject=" + (subject.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? subject)
+        }
+        let resp: ItemsResponse = try await get(path)
+        return resp.items
+    }
+    func grade(id: Int, result: String) async throws -> GradeResponse {
+        try await send("/api/review/grade", method: "POST", body: GradeBody(id: id, result: result))
+    }
+    func exam(subject: String, count: Int) async throws -> [Mistake] {
+        var path = "/api/exam?count=\(count)"
+        if !subject.isEmpty {
+            path += "&subject=" + (subject.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? subject)
+        }
+        let resp: ItemsResponse = try await get(path)
+        return resp.items
+    }
+    func aiStatus() async throws -> AIStatusResponse { try await get("/api/ai/status") }
+    func recognize(imageData: Data) async throws -> RecognizeResponse {
+        try await upload("/api/ai/recognize", imageData: imageData)
+    }
+    func saveRecognized(_ body: SaveRecognizedBody) async throws -> OKResponse {
+        try await send("/api/ai/save-recognized", method: "POST", body: body)
+    }
+    func analyze(subject: String, question: String, myAnswer: String) async throws -> RecognizedQuestion {
+        let resp: AnalyzeResponse = try await send(
+            "/api/ai/analyze", method: "POST",
+            body: AnalyzeBody(subject: subject, question: question, myAnswer: myAnswer))
+        return resp.result
+    }
+    func variants(id: Int) async throws -> [Variant] {
+        let resp: VariantsResponse = try await send(
+            "/api/ai/variants", method: "POST", body: VariantsBody(mistakeId: id))
+        return resp.variants
+    }
+    func paper(imageData: Data) async throws -> [PaperQuestion] {
+        let resp: PaperResponse = try await upload("/api/ai/paper", imageData: imageData)
+        return resp.questions
+    }
+    func knowledge() async throws -> KnowledgeResponse { try await get("/api/knowledge") }
+    func schedule() async throws -> ScheduleResponse { try await get("/api/schedule") }
+    func updateAIKey(password: String, key: String) async throws -> AIStatusResponse {
+        try await send("/api/settings/ai-key", method: "POST",
+                       body: AIKeyBody(password: password, aiApiKey: key))
+    }
+}
+
+// MARK: - App state / root
+
+@MainActor
+final class AppState: ObservableObject {
+    @Published var checking = true
+    @Published var loggedIn = false
+    @Published var username = "chenchen"
+    let api = APIClient.shared
+
+    func checkLogin() async {
+        do {
+            let me = try await api.me()
+            username = me.username
+            loggedIn = true
+        } catch {
+            loggedIn = false
+        }
+        checking = false
+    }
+}
 
 struct ContentView: View {
+    @StateObject private var state = AppState()
+
     var body: some View {
-        WebView(url: homeURL)
-            .ignoresSafeArea(.container, edges: .bottom)
-    }
-}
-
-struct WebView: UIViewRepresentable {
-    let url: URL
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.allowsInlineMediaPlayback = true
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = context.coordinator
-        webView.uiDelegate = context.coordinator
-        webView.allowsBackForwardNavigationGestures = true
-        // 标记为 App 内打开，方便以后区分来源
-        if let ua = webView.value(forKey: "userAgent") as? String {
-            webView.customUserAgent = ua + " ChenchenStudyApp/1.0"
+        Group {
+            if state.checking {
+                VStack(spacing: 16) {
+                    OrangeLogo(size: 84)
+                    ProgressView()
+                }
+            } else if state.loggedIn {
+                MainTabView()
+            } else {
+                LoginView()
+            }
         }
-        // 下拉刷新
-        let refresh = UIRefreshControl()
-        refresh.addTarget(context.coordinator, action: #selector(Coordinator.handleRefresh(_:)), for: .valueChanged)
-        webView.scrollView.refreshControl = refresh
-        context.coordinator.webView = webView
-        webView.load(URLRequest(url: url))
-        return webView
+        .environmentObject(state)
+        .tint(orange)
+        .task { await state.checkLogin() }
     }
-
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
-final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
-    weak var webView: WKWebView?
+struct OrangeLogo: View {
+    var size: CGFloat = 64
+    var body: some View {
+        ZStack {
+            Circle().fill(orange)
+            Ellipse()
+                .fill(Color.white.opacity(0.35))
+                .frame(width: size * 0.34, height: size * 0.22)
+                .offset(x: -size * 0.18, y: -size * 0.16)
+                .rotationEffect(.degrees(-25))
+            Image(systemName: "leaf.fill")
+                .font(.system(size: size * 0.34))
+                .foregroundColor(.green)
+                .offset(x: size * 0.24, y: -size * 0.42)
+        }
+        .frame(width: size, height: size)
+    }
+}
 
-    @objc func handleRefresh(_ sender: UIRefreshControl) {
-        webView?.reload()
+struct LoginView: View {
+    @EnvironmentObject var state: AppState
+    @State private var username = "chenchen"
+    @State private var password = ""
+    @State private var busy = false
+    @State private var error = ""
+
+    var body: some View {
+        VStack(spacing: 22) {
+            Spacer()
+            OrangeLogo(size: 96)
+            Text("晨晨学习专用")
+                .font(.largeTitle.bold())
+            Text("五年级错题整理 · 复习 · 举一反三")
+                .foregroundColor(.secondary)
+            VStack(spacing: 14) {
+                TextField("用户名", text: $username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding()
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(14)
+                SecureField("密码", text: $password)
+                    .padding()
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(14)
+                if !error.isEmpty {
+                    Text(error).foregroundColor(.red).font(.subheadline)
+                }
+                Button {
+                    Task { await login() }
+                } label: {
+                    if busy {
+                        ProgressView().frame(maxWidth: .infinity)
+                    } else {
+                        Text("登录").bold().frame(maxWidth: .infinity)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(busy || password.isEmpty)
+            }
+            .padding(.horizontal, 28)
+            Spacer()
+            Spacer()
+        }
     }
 
-    // 外链（非本站域名）交给 Safari 打开
-    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if navigationAction.navigationType == .linkActivated,
-           let url = navigationAction.request.url,
-           let host = url.host, !allowedHosts.contains(host) {
-            UIApplication.shared.open(url)
-            decisionHandler(.cancel)
+    private func login() async {
+        busy = true
+        error = ""
+        do {
+            let resp = try await state.api.login(username: username, password: password)
+            state.username = resp.username
+            state.loggedIn = true
+        } catch {
+            self.error = error.localizedDescription
+        }
+        busy = false
+    }
+}
+
+struct MainTabView: View {
+    var body: some View {
+        TabView {
+            NavigationStack { HomeView() }
+                .tabItem { Label("首页", systemImage: "house.fill") }
+            NavigationStack { MistakesView() }
+                .tabItem { Label("错题", systemImage: "book.closed.fill") }
+            NavigationStack { CaptureView() }
+                .tabItem { Label("拍照", systemImage: "camera.fill") }
+            NavigationStack { ReviewView() }
+                .tabItem { Label("复习", systemImage: "arrow.triangle.2.circlepath") }
+            NavigationStack { MineView() }
+                .tabItem { Label("我的", systemImage: "person.crop.circle.fill") }
+        }
+    }
+}
+
+// MARK: - Shared components
+
+struct SubjectBadge: View {
+    var subject: String
+    var body: some View {
+        Text(subject)
+            .font(.caption.bold())
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(subjectColor(subject).opacity(0.15))
+            .foregroundColor(subjectColor(subject))
+            .cornerRadius(8)
+    }
+}
+
+struct StatusBadge: View {
+    var mistake: Mistake
+    var body: some View {
+        if mistake.status == "mastered" {
+            Text("已掌握").font(.caption.bold()).foregroundColor(.green)
+        } else if mistake.due {
+            Text("今日待复习").font(.caption.bold()).foregroundColor(.red)
+        } else {
+            Text("待复习").font(.caption.bold()).foregroundColor(.secondary)
+        }
+    }
+}
+
+struct MistakeRow: View {
+    var mistake: Mistake
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                SubjectBadge(subject: mistake.subject)
+                StatusBadge(mistake: mistake)
+                Spacer()
+                Text(String(mistake.createdAt.prefix(10)))
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            Text(mistake.question)
+                .lineLimit(3)
+                .multilineTextAlignment(.leading)
+            if !mistake.knowledgePoints.isEmpty {
+                Text(mistake.knowledgePoints.joined(separator: " · "))
+                    .font(.caption).foregroundColor(.secondary).lineLimit(1)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+struct EmptyState: View {
+    var icon: String
+    var title: String
+    var message: String
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 44)).foregroundColor(.secondary)
+            Text(title).font(.headline)
+            Text(message).font(.subheadline).foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 36)
+    }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    var items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+struct ImagePicker: UIViewControllerRepresentable {
+    var sourceType: UIImagePickerController.SourceType
+    @Binding var image: UIImage?
+    @Environment(\.dismiss) var dismiss
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = sourceType
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ vc: UIImagePickerController, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        var parent: ImagePicker
+        init(_ parent: ImagePicker) { self.parent = parent }
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            parent.image = info[.originalImage] as? UIImage
+            parent.dismiss()
+        }
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            parent.dismiss()
+        }
+    }
+}
+
+func jpegData(_ image: UIImage) -> Data? {
+    let maxSide: CGFloat = 2000
+    let size = image.size
+    if max(size.width, size.height) > maxSide {
+        let scale = maxSide / max(size.width, size.height)
+        let newSize = CGSize(width: size.width * scale, height: size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: newSize)
+        let resized = renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: newSize)) }
+        return resized.jpegData(compressionQuality: 0.82)
+    }
+    return image.jpegData(compressionQuality: 0.82)
+}
+
+// MARK: - Home
+
+struct HomeView: View {
+    @EnvironmentObject var state: AppState
+    @State private var dashboard: DashboardResponse?
+    @State private var error = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 12) {
+                    OrangeLogo(size: 52)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("晨晨学习专用").font(.title2.bold())
+                        Text("今天也要把错题变成会做的题")
+                            .font(.subheadline).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                }
+
+                if !error.isEmpty {
+                    Text(error).foregroundColor(.red).font(.subheadline)
+                }
+
+                if let dash = dashboard {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                        StatCard(title: "错题总数", value: "\(dash.stats.total)", icon: "book.closed.fill", color: .blue)
+                        StatCard(title: "今日待复习", value: "\(dash.stats.due)", icon: "bell.fill", color: .red)
+                        StatCard(title: "掌握率", value: "\(dash.stats.rate)%", icon: "checkmark.seal.fill", color: .green)
+                        StatCard(title: "连续打卡", value: "\(dash.stats.streak) 天", icon: "flame.fill", color: orange)
+                    }
+
+                    Text("各科进度").font(.headline)
+                    VStack(spacing: 10) {
+                        ForEach(dash.stats.subjects, id: \.subject) { s in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    SubjectBadge(subject: s.subject)
+                                    Spacer()
+                                    Text("共 \(s.total) · 已掌握 \(s.mastered) · 待复习 \(s.pending)")
+                                        .font(.caption).foregroundColor(.secondary)
+                                }
+                                ProgressView(value: Double(s.rate), total: 100)
+                                    .tint(subjectColor(s.subject))
+                            }
+                            .padding(12)
+                            .background(Color(.secondarySystemBackground))
+                            .cornerRadius(14)
+                        }
+                    }
+
+                    Text("学习工具").font(.headline)
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                        ToolLink(title: "知识角", icon: "lightbulb.fill", color: .yellow) { KnowledgeView() }
+                        ToolLink(title: "打印错题", icon: "printer.fill", color: .indigo) { PrintView() }
+                        ToolLink(title: "拍卷子", icon: "doc.text.viewfinder", color: .teal) { PaperView() }
+                        ToolLink(title: "考试模式", icon: "pencil.and.list.clipboard", color: .purple) { ExamView() }
+                        ToolLink(title: "复习日程", icon: "calendar", color: .pink) { ScheduleView() }
+                        ToolLink(title: "手动添加", icon: "plus.circle.fill", color: orange) { EditMistakeView(mistake: nil) }
+                    }
+
+                    if !dash.dueList.isEmpty {
+                        Text("今日待复习").font(.headline)
+                        ForEach(dash.dueList) { m in
+                            NavigationLink { MistakeDetailView(id: m.id) } label: {
+                                MistakeRow(mistake: m)
+                                    .padding(12)
+                                    .background(Color(.secondarySystemBackground))
+                                    .cornerRadius(14)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if !dash.recent.isEmpty {
+                        Text("最近添加").font(.headline)
+                        ForEach(dash.recent) { m in
+                            NavigationLink { MistakeDetailView(id: m.id) } label: {
+                                MistakeRow(mistake: m)
+                                    .padding(12)
+                                    .background(Color(.secondarySystemBackground))
+                                    .cornerRadius(14)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } else if error.isEmpty {
+                    ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
+                }
+            }
+            .padding()
+        }
+        .navigationTitle("首页")
+        .refreshable { await load() }
+        .task { await load() }
+    }
+
+    private func load() async {
+        do {
+            dashboard = try await state.api.dashboard()
+            error = ""
+        } catch {
+            error = error.localizedDescription
+        }
+    }
+}
+
+struct StatCard: View {
+    var title: String
+    var value: String
+    var icon: String
+    var color: Color
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Image(systemName: icon).foregroundColor(color).font(.title3)
+            Text(value).font(.title2.bold())
+            Text(title).font(.caption).foregroundColor(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Color(.secondarySystemBackground))
+        .cornerRadius(16)
+    }
+}
+
+struct ToolLink<Destination: View>: View {
+    var title: String
+    var icon: String
+    var color: Color
+    @ViewBuilder var destination: () -> Destination
+    var body: some View {
+        NavigationLink { destination() } label: {
+            VStack(spacing: 8) {
+                Image(systemName: icon).font(.title2).foregroundColor(color)
+                Text(title).font(.subheadline.bold()).foregroundColor(.primary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 16)
+            .background(Color(.secondarySystemBackground))
+            .cornerRadius(16)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Mistakes
+
+struct MistakesView: View {
+    @EnvironmentObject var state: AppState
+    @State private var items: [Mistake] = []
+    @State private var subject = ""
+    @State private var status = ""
+    @State private var query = ""
+    @State private var loading = false
+    @State private var error = ""
+    @State private var showAdd = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    FilterChip(title: "全部科目", selected: subject.isEmpty) { subject = "" }
+                    ForEach(subjects, id: \.self) { s in
+                        FilterChip(title: s, selected: subject == s) { subject = s }
+                    }
+                }
+                .padding(.horizontal).padding(.top, 10)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    FilterChip(title: "全部状态", selected: status.isEmpty) { status = "" }
+                    FilterChip(title: "待复习", selected: status == "pending") { status = "pending" }
+                    FilterChip(title: "今日到期", selected: status == "due") { status = "due" }
+                    FilterChip(title: "已掌握", selected: status == "mastered") { status = "mastered" }
+                }
+                .padding(.horizontal).padding(.vertical, 8)
+            }
+            if !error.isEmpty {
+                Text(error).foregroundColor(.red).font(.subheadline).padding(.horizontal)
+            }
+            List {
+                if items.isEmpty && !loading {
+                    EmptyState(icon: "book.closed", title: "暂无错题",
+                               message: "去「拍照」拍一道错题，或点右上角手动添加")
+                }
+                ForEach(items) { m in
+                    NavigationLink { MistakeDetailView(id: m.id) } label: {
+                        MistakeRow(mistake: m)
+                    }
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) {
+                            Task { await delete(m) }
+                        } label: { Label("删除", systemImage: "trash") }
+                        Button {
+                            Task { await toggle(m) }
+                        } label: {
+                            Label(m.status == "mastered" ? "恢复复习" : "已掌握",
+                                  systemImage: "checkmark.circle")
+                        }
+                        .tint(.green)
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .refreshable { await load() }
+        }
+        .navigationTitle("错题本")
+        .searchable(text: $query, prompt: "搜索题干或知识点")
+        .onSubmit(of: .search) { Task { await load() } }
+        .onChange(of: subject) { _ in Task { await load() } }
+        .onChange(of: status) { _ in Task { await load() } }
+        .toolbar {
+            Button { showAdd = true } label: { Image(systemName: "plus") }
+        }
+        .sheet(isPresented: $showAdd, onDismiss: { Task { await load() } }) {
+            NavigationStack { EditMistakeView(mistake: nil) }
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        loading = true
+        do {
+            items = try await state.api.mistakes(subject: subject, status: status, query: query)
+            error = ""
+        } catch {
+            error = error.localizedDescription
+        }
+        loading = false
+    }
+
+    private func delete(_ m: Mistake) async {
+        do {
+            try await state.api.delete(id: m.id)
+            items.removeAll { $0.id == m.id }
+        } catch {
+            error = error.localizedDescription
+        }
+    }
+
+    private func toggle(_ m: Mistake) async {
+        do {
+            let updated = try await state.api.toggleMaster(id: m.id)
+            if let idx = items.firstIndex(where: { $0.id == m.id }) {
+                items[idx] = updated
+            }
+        } catch {
+            error = error.localizedDescription
+        }
+    }
+}
+
+struct FilterChip: View {
+    var title: String
+    var selected: Bool
+    var action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.bold())
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .background(selected ? orange : Color(.secondarySystemBackground))
+                .foregroundColor(selected ? .white : .primary)
+                .cornerRadius(999)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct MistakeDetailView: View {
+    @EnvironmentObject var state: AppState
+    @Environment(\.dismiss) var dismiss
+    var id: Int
+    @State private var mistake: Mistake?
+    @State private var variants: [Variant] = []
+    @State private var error = ""
+    @State private var busy = false
+    @State private var showEdit = false
+    @State private var confirmDelete = false
+    @State private var revealedVariants: Set<Int> = []
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if !error.isEmpty {
+                    Text(error).foregroundColor(.red).font(.subheadline)
+                }
+                if let m = mistake {
+                    HStack(spacing: 8) {
+                        SubjectBadge(subject: m.subject)
+                        StatusBadge(mistake: m)
+                        Spacer()
+                        Text(String(m.createdAt.prefix(10)))
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                    if let url = state.api.photoURL(m.photo) {
+                        AsyncImage(url: url) { image in
+                            image.resizable().scaledToFit()
+                        } placeholder: {
+                            ProgressView().frame(maxWidth: .infinity).padding()
+                        }
+                        .cornerRadius(14)
+                    }
+                    DetailSection(title: "题目", text: m.question)
+                    if !m.myAnswer.isEmpty {
+                        DetailSection(title: "我的错答", text: m.myAnswer, color: .red)
+                    }
+                    if !m.correctAnswer.isEmpty {
+                        DetailSection(title: "正确答案", text: m.correctAnswer, color: .green)
+                    }
+                    if !m.analysisSteps.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("分步解析").font(.headline)
+                            ForEach(Array(m.analysisSteps.enumerated()), id: \.offset) { idx, step in
+                                Text("\(idx + 1). \(step)")
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .background(Color(.secondarySystemBackground))
+                        .cornerRadius(14)
+                    }
+                    if !m.errorCause.isEmpty {
+                        DetailSection(title: "错因", text: m.errorCause)
+                    }
+                    if !m.knowledgePoints.isEmpty {
+                        DetailSection(title: "知识点",
+                                      text: m.knowledgePoints.joined(separator: " · "))
+                    }
+                    if !m.source.isEmpty {
+                        Text("来源：\(m.source)")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                    if let next = m.nextReviewDate, m.status != "mastered" {
+                        Text("下次复习：\(next)")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+
+                    HStack(spacing: 12) {
+                        Button {
+                            Task { await toggle() }
+                        } label: {
+                            Label(m.status == "mastered" ? "恢复复习" : "标记已掌握",
+                                  systemImage: "checkmark.circle.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button {
+                            Task { await makeVariants() }
+                        } label: {
+                            if busy {
+                                ProgressView().frame(maxWidth: .infinity)
+                            } else {
+                                Label("举一反三", systemImage: "sparkles")
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(busy)
+                    }
+
+                    if !variants.isEmpty {
+                        Text("举一反三").font(.headline)
+                        ForEach(variants) { v in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(v.question)
+                                if revealedVariants.contains(v.id) {
+                                    if !v.answer.isEmpty {
+                                        Text("答案：\(v.answer)").foregroundColor(.green)
+                                    }
+                                    if !v.analysis.isEmpty {
+                                        Text(v.analysis).foregroundColor(.secondary)
+                                    }
+                                } else {
+                                    Button("看答案") { revealedVariants.insert(v.id) }
+                                        .font(.subheadline.bold())
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                            .background(Color(.secondarySystemBackground))
+                            .cornerRadius(14)
+                        }
+                    }
+                } else if error.isEmpty {
+                    ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
+                }
+            }
+            .padding()
+        }
+        .navigationTitle("错题详情")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            Menu {
+                Button { showEdit = true } label: { Label("编辑", systemImage: "pencil") }
+                Button(role: .destructive) { confirmDelete = true } label: {
+                    Label("删除", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+        }
+        .sheet(isPresented: $showEdit, onDismiss: { Task { await load() } }) {
+            NavigationStack { EditMistakeView(mistake: mistake) }
+        }
+        .confirmationDialog("确定删除这道错题？", isPresented: $confirmDelete) {
+            Button("删除", role: .destructive) { Task { await delete() } }
+            Button("取消", role: .cancel) {}
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        do {
+            let resp = try await state.api.detail(id: id)
+            mistake = resp.mistake
+            variants = resp.variants
+            error = ""
+        } catch {
+            error = error.localizedDescription
+        }
+    }
+
+    private func toggle() async {
+        do {
+            mistake = try await state.api.toggleMaster(id: id)
+        } catch {
+            error = error.localizedDescription
+        }
+    }
+
+    private func makeVariants() async {
+        busy = true
+        do {
+            let new = try await state.api.variants(id: id)
+            variants.append(contentsOf: new)
+            error = ""
+        } catch {
+            error = error.localizedDescription
+        }
+        busy = false
+    }
+
+    private func delete() async {
+        do {
+            try await state.api.delete(id: id)
+            dismiss()
+        } catch {
+            error = error.localizedDescription
+        }
+    }
+}
+
+struct DetailSection: View {
+    var title: String
+    var text: String
+    var color: Color = .primary
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline)
+            Text(text).foregroundColor(color)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(14)
+        .background(Color(.secondarySystemBackground))
+        .cornerRadius(14)
+    }
+}
+
+struct EditMistakeView: View {
+    @EnvironmentObject var state: AppState
+    @Environment(\.dismiss) var dismiss
+    var mistake: Mistake?
+
+    @State private var subject = "数学"
+    @State private var question = ""
+    @State private var myAnswer = ""
+    @State private var correctAnswer = ""
+    @State private var stepsText = ""
+    @State private var errorCause = ""
+    @State private var kpsText = ""
+    @State private var source = ""
+    @State private var busy = false
+    @State private var analyzing = false
+    @State private var error = ""
+
+    var body: some View {
+        Form {
+            Section("科目") {
+                Picker("科目", selection: $subject) {
+                    ForEach(subjects, id: \.self) { Text($0).tag($0) }
+                }
+                .pickerStyle(.segmented)
+            }
+            Section("题目") {
+                TextEditor(text: $question).frame(minHeight: 90)
+            }
+            Section("答案") {
+                TextField("我的错答", text: $myAnswer, axis: .vertical)
+                TextField("正确答案", text: $correctAnswer, axis: .vertical)
+            }
+            Section {
+                Button {
+                    Task { await analyze() }
+                } label: {
+                    if analyzing {
+                        HStack { ProgressView(); Text("AI 解析中…") }
+                    } else {
+                        Label("AI 帮我解析", systemImage: "sparkles")
+                    }
+                }
+                .disabled(analyzing || question.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            Section("分步解析（每行一步）") {
+                TextEditor(text: $stepsText).frame(minHeight: 90)
+            }
+            Section("错因与知识点") {
+                TextField("错因", text: $errorCause, axis: .vertical)
+                TextField("知识点（用、分隔）", text: $kpsText)
+                TextField("来源（如：单元测试）", text: $source)
+            }
+            if !error.isEmpty {
+                Section { Text(error).foregroundColor(.red) }
+            }
+        }
+        .navigationTitle(mistake == nil ? "添加错题" : "编辑错题")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") { Task { await save() } }
+                    .disabled(busy || question.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            ToolbarItem(placement: .cancellationAction) {
+                Button("取消") { dismiss() }
+            }
+        }
+        .onAppear {
+            if let m = mistake {
+                subject = m.subject
+                question = m.question
+                myAnswer = m.myAnswer
+                correctAnswer = m.correctAnswer
+                stepsText = m.analysisSteps.joined(separator: "\n")
+                errorCause = m.errorCause
+                kpsText = m.knowledgePoints.joined(separator: "、")
+                source = m.source
+            }
+        }
+    }
+
+    private func analyze() async {
+        analyzing = true
+        error = ""
+        do {
+            let r = try await state.api.analyze(subject: subject, question: question, myAnswer: myAnswer)
+            correctAnswer = r.correctAnswer
+            stepsText = r.analysisSteps.joined(separator: "\n")
+            errorCause = r.errorCause
+            kpsText = r.knowledgePoints.joined(separator: "、")
+        } catch {
+            error = error.localizedDescription
+        }
+        analyzing = false
+    }
+
+    private func save() async {
+        busy = true
+        error = ""
+        let input = MistakeInput(
+            subject: subject,
+            question: question.trimmingCharacters(in: .whitespacesAndNewlines),
+            myAnswer: myAnswer, correctAnswer: correctAnswer,
+            analysisSteps: stepsText.split(separator: "\n").map {
+                $0.trimmingCharacters(in: .whitespaces)
+            }.filter { !$0.isEmpty },
+            errorCause: errorCause,
+            knowledgePoints: kpsText.split(whereSeparator: { "、,，".contains($0) }).map {
+                $0.trimmingCharacters(in: .whitespaces)
+            }.filter { !$0.isEmpty },
+            source: source)
+        do {
+            if let m = mistake {
+                _ = try await state.api.update(id: m.id, input)
+            } else {
+                _ = try await state.api.create(input)
+            }
+            dismiss()
+        } catch {
+            error = error.localizedDescription
+        }
+        busy = false
+    }
+}
+
+// MARK: - Capture
+
+struct CaptureView: View {
+    @EnvironmentObject var state: AppState
+    @State private var image: UIImage?
+    @State private var pickerSource: UIImagePickerController.SourceType?
+    @State private var busy = false
+    @State private var error = ""
+    @State private var questions: [RecognizedQuestion] = []
+    @State private var photoName = ""
+    @State private var savedMessage = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("拍下错题，AI 自动拆题、给正确答案和解析")
+                    .foregroundColor(.secondary)
+                HStack(spacing: 12) {
+                    Button { pickerSource = .camera } label: {
+                        Label("拍照", systemImage: "camera.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    Button { pickerSource = .photoLibrary } label: {
+                        Label("相册", systemImage: "photo.on.rectangle")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered).controlSize(.large)
+                }
+                NavigationLink { PaperView() } label: {
+                    Label("拍卷子去手写", systemImage: "doc.text.viewfinder")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+
+                if let image {
+                    Image(uiImage: image)
+                        .resizable().scaledToFit()
+                        .cornerRadius(16)
+                    Button {
+                        Task { await recognize(image) }
+                    } label: {
+                        if busy {
+                            HStack { ProgressView(); Text("AI 识别中…") }
+                                .frame(maxWidth: .infinity)
+                        } else {
+                            Label("开始识别", systemImage: "sparkles")
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(busy)
+                }
+
+                if !error.isEmpty {
+                    Text(error).foregroundColor(.red).font(.subheadline)
+                }
+                if !savedMessage.isEmpty {
+                    Label(savedMessage, systemImage: "checkmark.circle.fill")
+                        .foregroundColor(.green)
+                }
+
+                if !questions.isEmpty {
+                    Text("识别出 \(questions.count) 道题，检查后保存")
+                        .font(.headline)
+                    ForEach(Array(questions.enumerated()), id: \.offset) { idx, _ in
+                        RecognizedCard(question: $questions[idx]) {
+                            questions.remove(at: idx)
+                        }
+                    }
+                    Button {
+                        Task { await save() }
+                    } label: {
+                        Label("保存到错题本", systemImage: "tray.and.arrow.down.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(busy || questions.isEmpty)
+                }
+            }
+            .padding()
+        }
+        .navigationTitle("拍照录入")
+        .sheet(item: $pickerSource) { source in
+            ImagePicker(sourceType: source, image: $image)
+        }
+    }
+
+    private func recognize(_ image: UIImage) async {
+        guard let data = jpegData(image) else {
+            error = "照片处理失败，请重试"
             return
         }
-        decisionHandler(.allow)
+        busy = true
+        error = ""
+        savedMessage = ""
+        do {
+            let resp = try await state.api.recognize(imageData: data)
+            questions = resp.questions
+            photoName = resp.photo
+        } catch {
+            error = error.localizedDescription
+        }
+        busy = false
     }
 
-    // 文件下载（Excel 导出/模板）：走系统下载，完成后弹分享面板，可存到「文件」或发微信
-    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
-                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-        let isAttachment = (navigationResponse.response as? HTTPURLResponse)?
-            .value(forHTTPHeaderField: "Content-Disposition")?.contains("attachment") ?? false
-        if isAttachment || !navigationResponse.canShowMIMEType {
-            decisionHandler(.download)
-        } else {
-            decisionHandler(.allow)
+    private func save() async {
+        busy = true
+        error = ""
+        do {
+            _ = try await state.api.saveRecognized(
+                SaveRecognizedBody(questions: questions, photo: photoName, source: "拍照录入"))
+            savedMessage = "已保存 \(questions.count) 道错题"
+            questions = []
+            photoName = ""
+            image = nil
+        } catch {
+            error = error.localizedDescription
+        }
+        busy = false
+    }
+}
+
+extension UIImagePickerController.SourceType: Identifiable {
+    public var id: Int { rawValue }
+}
+
+struct RecognizedCard: View {
+    @Binding var question: RecognizedQuestion
+    var onDelete: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Picker("科目", selection: $question.subject) {
+                    ForEach(subjects, id: \.self) { Text($0).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Button(role: .destructive, action: onDelete) {
+                    Image(systemName: "trash")
+                }
+            }
+            TextEditor(text: $question.question).frame(minHeight: 70)
+                .overlay(RoundedRectangle(cornerRadius: 10)
+                    .stroke(Color(.separator), lineWidth: 1))
+            TextField("我的错答", text: $question.myAnswer, axis: .vertical)
+            TextField("正确答案", text: $question.correctAnswer, axis: .vertical)
+            if !question.analysisSteps.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(question.analysisSteps.enumerated()), id: \.offset) { idx, step in
+                        Text("\(idx + 1). \(step)").font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+            if !question.errorCause.isEmpty {
+                Text("错因：\(question.errorCause)").font(.subheadline)
+            }
+            if !question.knowledgePoints.isEmpty {
+                Text(question.knowledgePoints.joined(separator: " · "))
+                    .font(.caption).foregroundColor(.secondary)
+            }
+        }
+        .padding(14)
+        .background(Color(.secondarySystemBackground))
+        .cornerRadius(16)
+    }
+}
+
+struct PaperView: View {
+    @EnvironmentObject var state: AppState
+    @State private var image: UIImage?
+    @State private var pickerSource: UIImagePickerController.SourceType?
+    @State private var busy = false
+    @State private var error = ""
+    @State private var questions: [PaperQuestion] = []
+    @State private var title = "试卷重做"
+    @State private var shareURL: URL?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("拍下做过的卷子，AI 只留印刷题目，去掉手写和批改痕迹，生成干净的 A4 试卷 PDF")
+                    .foregroundColor(.secondary)
+                HStack(spacing: 12) {
+                    Button { pickerSource = .camera } label: {
+                        Label("拍照", systemImage: "camera.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    Button { pickerSource = .photoLibrary } label: {
+                        Label("相册", systemImage: "photo.on.rectangle")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered).controlSize(.large)
+                }
+                if let image {
+                    Image(uiImage: image)
+                        .resizable().scaledToFit().cornerRadius(16)
+                    Button {
+                        Task { await extract(image) }
+                    } label: {
+                        if busy {
+                            HStack { ProgressView(); Text("AI 提取中…") }
+                                .frame(maxWidth: .infinity)
+                        } else {
+                            Label("提取印刷题目", systemImage: "sparkles")
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(busy)
+                }
+                if !error.isEmpty {
+                    Text(error).foregroundColor(.red).font(.subheadline)
+                }
+                if !questions.isEmpty {
+                    TextField("试卷标题", text: $title)
+                        .padding()
+                        .background(Color(.secondarySystemBackground))
+                        .cornerRadius(12)
+                    ForEach(Array(questions.enumerated()), id: \.offset) { idx, _ in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("第 \(questions[idx].no.isEmpty ? "\(idx + 1)" : questions[idx].no) 题")
+                                    .font(.subheadline.bold())
+                                Spacer()
+                                Button(role: .destructive) {
+                                    questions.remove(at: idx)
+                                } label: { Image(systemName: "trash") }
+                            }
+                            TextEditor(text: $questions[idx].text)
+                                .frame(minHeight: 60)
+                                .overlay(RoundedRectangle(cornerRadius: 10)
+                                    .stroke(Color(.separator), lineWidth: 1))
+                        }
+                        .padding(12)
+                        .background(Color(.secondarySystemBackground))
+                        .cornerRadius(14)
+                    }
+                    Button {
+                        Task { await makePDF() }
+                    } label: {
+                        Label("生成 A4 PDF", systemImage: "doc.richtext")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(busy || questions.isEmpty)
+                }
+            }
+            .padding()
+        }
+        .navigationTitle("拍卷子去手写")
+        .sheet(item: $pickerSource) { source in
+            ImagePicker(sourceType: source, image: $image)
+        }
+        .sheet(item: $shareURL) { url in
+            ShareSheet(items: [url])
         }
     }
 
-    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        download.delegate = self
+    private func extract(_ image: UIImage) async {
+        guard let data = jpegData(image) else {
+            error = "照片处理失败，请重试"
+            return
+        }
+        busy = true
+        error = ""
+        do {
+            questions = try await state.api.paper(imageData: data)
+        } catch {
+            error = error.localizedDescription
+        }
+        busy = false
     }
 
-    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        download.delegate = self
+    private func makePDF() async {
+        busy = true
+        error = ""
+        do {
+            shareURL = try await state.api.downloadPost(
+                "/api/paper/pdf",
+                body: PaperPDFBody(title: title, questions: questions),
+                filename: "\(title).pdf")
+        } catch {
+            error = error.localizedDescription
+        }
+        busy = false
+    }
+}
+
+extension URL: Identifiable {
+    public var id: String { absoluteString }
+}
+
+// MARK: - Review / Exam / Schedule
+
+struct ReviewView: View {
+    @EnvironmentObject var state: AppState
+    @State private var subject = ""
+    @State private var queue: [Mistake] = []
+    @State private var index = 0
+    @State private var revealed = false
+    @State private var loading = false
+    @State private var error = ""
+    @State private var doneCount = 0
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        FilterChip(title: "全部科目", selected: subject.isEmpty) { subject = "" }
+                        ForEach(subjects, id: \.self) { s in
+                            FilterChip(title: s, selected: subject == s) { subject = s }
+                        }
+                    }
+                }
+                HStack(spacing: 12) {
+                    NavigationLink { ExamView() } label: {
+                        Label("考试模式", systemImage: "pencil.and.list.clipboard")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    NavigationLink { ScheduleView() } label: {
+                        Label("复习日程", systemImage: "calendar")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                if !error.isEmpty {
+                    Text(error).foregroundColor(.red).font(.subheadline)
+                }
+                if loading {
+                    ProgressView().frame(maxWidth: .infinity).padding(.top, 50)
+                } else if index < queue.count {
+                    let m = queue[index]
+                    Text("第 \(index + 1) / \(queue.count) 题")
+                        .font(.subheadline).foregroundColor(.secondary)
+                    ProgressView(value: Double(index), total: Double(max(queue.count, 1)))
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack {
+                            SubjectBadge(subject: m.subject)
+                            Spacer()
+                            Text("阶段 \(m.reviewStage + 1)").font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        Text(m.question).font(.title3)
+                        if revealed {
+                            Divider()
+                            if !m.correctAnswer.isEmpty {
+                                Text("正确答案：\(m.correctAnswer)")
+                                    .foregroundColor(.green).bold()
+                            }
+                            ForEach(Array(m.analysisSteps.enumerated()), id: \.offset) { i, step in
+                                Text("\(i + 1). \(step)").foregroundColor(.secondary)
+                            }
+                            if !m.errorCause.isEmpty {
+                                Text("错因：\(m.errorCause)").font(.subheadline)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(18)
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(18)
+
+                    if !revealed {
+                        Button("看答案") { revealed = true }
+                            .buttonStyle(.borderedProminent).controlSize(.large)
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        HStack(spacing: 12) {
+                            Button {
+                                Task { await grade(m, "bad") }
+                            } label: {
+                                Label("还不会", systemImage: "xmark.circle.fill")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered).controlSize(.large).tint(.red)
+                            Button {
+                                Task { await grade(m, "good") }
+                            } label: {
+                                Label("会了", systemImage: "checkmark.circle.fill")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent).controlSize(.large).tint(.green)
+                        }
+                    }
+                } else {
+                    EmptyState(icon: "checkmark.seal.fill",
+                               title: doneCount > 0 ? "今天复习完成" : "今天没有待复习的错题",
+                               message: doneCount > 0 ? "本次复习了 \(doneCount) 道题" : "新错题会在第二天进入复习队列")
+                    Button("刷新") { Task { await load() } }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .padding()
+        }
+        .navigationTitle("复习")
+        .onChange(of: subject) { _ in Task { await load() } }
+        .refreshable { await load() }
+        .task { await load() }
     }
 
-    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
-                  suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
-        let dest = FileManager.default.temporaryDirectory.appendingPathComponent(suggestedFilename)
-        try? FileManager.default.removeItem(at: dest)
-        completionHandler(dest)
+    private func load() async {
+        loading = true
+        do {
+            queue = try await state.api.reviewQueue(subject: subject)
+            index = 0
+            revealed = false
+            doneCount = 0
+            error = ""
+        } catch {
+            error = error.localizedDescription
+        }
+        loading = false
     }
 
-    func downloadDidFinish(_ download: WKDownload) {
-        guard let fileURL = download.progress.fileURL else { return }
-        DispatchQueue.main.async {
-            let vc = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
-            if let root = UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene }).first?.windows
-                .first(where: { $0.isKeyWindow })?.rootViewController {
-                vc.popoverPresentationController?.sourceView = root.view
-                vc.popoverPresentationController?.sourceRect = CGRect(
-                    x: root.view.bounds.midX, y: root.view.bounds.midY, width: 0, height: 0)
-                root.present(vc, animated: true)
+    private func grade(_ m: Mistake, _ result: String) async {
+        do {
+            _ = try await state.api.grade(id: m.id, result: result)
+            doneCount += 1
+            index += 1
+            revealed = false
+        } catch {
+            error = error.localizedDescription
+        }
+    }
+}
+
+struct ExamView: View {
+    @EnvironmentObject var state: AppState
+    @State private var subject = ""
+    @State private var count = 10
+    @State private var questions: [Mistake] = []
+    @State private var revealed: Set<Int> = []
+    @State private var correct: Set<Int> = []
+    @State private var finished = false
+    @State private var busy = false
+    @State private var error = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        FilterChip(title: "全部科目", selected: subject.isEmpty) { subject = "" }
+                        ForEach(subjects, id: \.self) { s in
+                            FilterChip(title: s, selected: subject == s) { subject = s }
+                        }
+                    }
+                }
+                Stepper("题量：\(count) 题", value: $count, in: 5...30, step: 5)
+                Button {
+                    Task { await start() }
+                } label: {
+                    Label(questions.isEmpty ? "开始考试" : "重新组卷",
+                          systemImage: "play.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+                .disabled(busy)
+                if !error.isEmpty {
+                    Text(error).foregroundColor(.red).font(.subheadline)
+                }
+                if finished && !questions.isEmpty {
+                    VStack(spacing: 6) {
+                        Text("得分 \(correct.count) / \(questions.count)")
+                            .font(.title2.bold())
+                        Text(correct.count == questions.count ? "全部答对，太棒了" : "答错的题会继续留在复习队列里")
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(18)
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(18)
+                }
+                ForEach(Array(questions.enumerated()), id: \.element.id) { idx, m in
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("第 \(idx + 1) 题").bold()
+                            SubjectBadge(subject: m.subject)
+                            Spacer()
+                            if finished {
+                                Image(systemName: correct.contains(m.id)
+                                      ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                    .foregroundColor(correct.contains(m.id) ? .green : .red)
+                            }
+                        }
+                        Text(m.question)
+                        if revealed.contains(m.id) {
+                            if !m.correctAnswer.isEmpty {
+                                Text("正确答案：\(m.correctAnswer)")
+                                    .foregroundColor(.green).bold()
+                            }
+                            HStack(spacing: 12) {
+                                Button("我答对了") {
+                                    correct.insert(m.id)
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(correct.contains(m.id) ? .green : .gray)
+                                Button("我答错了") {
+                                    correct.remove(m.id)
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(.red)
+                            }
+                        } else {
+                            Button("看答案") { revealed.insert(m.id) }
+                                .font(.subheadline.bold())
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(14)
+                }
+                if !questions.isEmpty && !finished {
+                    Button("交卷") { finished = true }
+                        .buttonStyle(.borderedProminent).controlSize(.large)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .padding()
+        }
+        .navigationTitle("考试模式")
+    }
+
+    private func start() async {
+        busy = true
+        error = ""
+        do {
+            questions = try await state.api.exam(subject: subject, count: count)
+            revealed = []
+            correct = []
+            finished = false
+            if questions.isEmpty {
+                error = "暂无待复习错题可组卷"
+            }
+        } catch {
+            error = error.localizedDescription
+        }
+        busy = false
+    }
+}
+
+struct ScheduleView: View {
+    @EnvironmentObject var state: AppState
+    @State private var schedule: ScheduleResponse?
+    @State private var error = ""
+
+    var body: some View {
+        List {
+            if !error.isEmpty {
+                Text(error).foregroundColor(.red)
+            }
+            if let schedule {
+                Section("未来 14 天") {
+                    ForEach(schedule.days, id: \.date) { day in
+                        HStack {
+                            Text(day.label)
+                            Text("周\(day.weekday)")
+                                .foregroundColor(.secondary).font(.subheadline)
+                            Spacer()
+                            Text(day.count > 0 ? "\(day.count) 题" : "—")
+                                .foregroundColor(day.count > 0 ? .red : .secondary)
+                                .bold(day.count > 0)
+                        }
+                    }
+                }
+                if !schedule.dueList.isEmpty {
+                    Section("今日到期") {
+                        ForEach(schedule.dueList) { m in
+                            NavigationLink { MistakeDetailView(id: m.id) } label: {
+                                MistakeRow(mistake: m)
+                            }
+                        }
+                    }
+                }
+            } else if error.isEmpty {
+                ProgressView().frame(maxWidth: .infinity)
+            }
+        }
+        .navigationTitle("复习日程")
+        .refreshable { await load() }
+        .task { await load() }
+    }
+
+    private func load() async {
+        do {
+            schedule = try await state.api.schedule()
+            error = ""
+        } catch {
+            error = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Knowledge / Print / Mine
+
+struct KnowledgeView: View {
+    @EnvironmentObject var state: AppState
+    @State private var subject = "数学"
+    @State private var knowledge: [String: [KnowledgeCard]] = [:]
+    @State private var error = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Picker("科目", selection: $subject) {
+                    ForEach(subjects, id: \.self) { Text($0).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Text("五年级\(subject)速查")
+                    .font(.headline)
+                if !error.isEmpty {
+                    Text(error).foregroundColor(.red).font(.subheadline)
+                }
+                ForEach(knowledge[subject] ?? [], id: \.title) { card in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(card.title).font(.headline)
+                            .foregroundColor(subjectColor(subject))
+                        Text(card.body)
+                        if !card.note.isEmpty {
+                            Text(card.note).font(.subheadline)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .background(Color(.secondarySystemBackground))
+                    .cornerRadius(14)
+                }
+                if knowledge.isEmpty && error.isEmpty {
+                    ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
+                }
+            }
+            .padding()
+        }
+        .navigationTitle("学科知识角")
+        .task {
+            do {
+                knowledge = try await state.api.knowledge().knowledge
+            } catch {
+                error = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct PrintView: View {
+    @EnvironmentObject var state: AppState
+    @State private var subject = ""
+    @State private var status = ""
+    @State private var withAnswers = true
+    @State private var busy = false
+    @State private var error = ""
+    @State private var shareURL: URL?
+
+    var body: some View {
+        Form {
+            Section("科目") {
+                Picker("科目", selection: $subject) {
+                    Text("全部科目").tag("")
+                    ForEach(subjects, id: \.self) { Text($0).tag($0) }
+                }
+            }
+            Section("状态") {
+                Picker("状态", selection: $status) {
+                    Text("全部状态").tag("")
+                    Text("待复习").tag("pending")
+                    Text("今日待复习").tag("due")
+                    Text("已掌握").tag("mastered")
+                }
+            }
+            Section {
+                Toggle("带答案和解析", isOn: $withAnswers)
+                Text(withAnswers ? "生成错题本 PDF，含错答、正确答案和解析"
+                                 : "生成错题卷 PDF，只留题目和答题空白")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            if !error.isEmpty {
+                Section { Text(error).foregroundColor(.red) }
+            }
+            Section {
+                Button {
+                    Task { await makePDF() }
+                } label: {
+                    if busy {
+                        HStack { ProgressView(); Text("生成中…") }
+                    } else {
+                        Label("生成 A4 PDF", systemImage: "printer.fill")
+                    }
+                }
+                .disabled(busy)
+            }
+        }
+        .navigationTitle("打印错题")
+        .sheet(item: $shareURL) { url in
+            ShareSheet(items: [url])
+        }
+    }
+
+    private func makePDF() async {
+        busy = true
+        error = ""
+        var path = "/export.pdf?answers=\(withAnswers ? "1" : "0")"
+        if !subject.isEmpty {
+            path += "&subject=" + (subject.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? subject)
+        }
+        if !status.isEmpty {
+            path += "&status=\(status)"
+        }
+        do {
+            shareURL = try await state.api.download(
+                path, filename: withAnswers ? "错题本.pdf" : "错题卷.pdf")
+        } catch {
+            error = error.localizedDescription
+        }
+        busy = false
+    }
+}
+
+struct MineView: View {
+    @EnvironmentObject var state: AppState
+    @State private var aiStatus: AIStatusResponse?
+    @State private var showAIKey = false
+    @State private var error = ""
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 14) {
+                    OrangeLogo(size: 54)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("晨晨学习专用").font(.headline)
+                        Text("账号 \(state.username) · 五年级")
+                            .font(.subheadline).foregroundColor(.secondary)
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+            Section("AI") {
+                HStack {
+                    Text("Groq 识别")
+                    Spacer()
+                    if let aiStatus {
+                        Text(aiStatus.configured ? "已配置" : "未配置")
+                            .foregroundColor(aiStatus.configured ? .green : .red)
+                    } else {
+                        ProgressView()
+                    }
+                }
+                if let aiStatus {
+                    HStack {
+                        Text("模型")
+                        Spacer()
+                        Text(aiStatus.model).foregroundColor(.secondary)
+                            .font(.subheadline)
+                    }
+                }
+                Button("更换 Groq API Key") { showAIKey = true }
+            }
+            Section("工具") {
+                NavigationLink { KnowledgeView() } label: {
+                    Label("学科知识角", systemImage: "lightbulb.fill")
+                }
+                NavigationLink { PrintView() } label: {
+                    Label("打印错题", systemImage: "printer.fill")
+                }
+                NavigationLink { PaperView() } label: {
+                    Label("拍卷子去手写", systemImage: "doc.text.viewfinder")
+                }
+                NavigationLink { ScheduleView() } label: {
+                    Label("复习日程", systemImage: "calendar")
+                }
+            }
+            if !error.isEmpty {
+                Section { Text(error).foregroundColor(.red) }
+            }
+            Section {
+                Button(role: .destructive) {
+                    Task { await logout() }
+                } label: {
+                    Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
+                }
+            }
+        }
+        .navigationTitle("我的")
+        .sheet(isPresented: $showAIKey, onDismiss: { Task { await loadAI() } }) {
+            NavigationStack { AIKeyView() }
+        }
+        .task { await loadAI() }
+    }
+
+    private func loadAI() async {
+        do {
+            aiStatus = try await state.api.aiStatus()
+        } catch {
+            error = error.localizedDescription
+        }
+    }
+
+    private func logout() async {
+        _ = try? await state.api.logout()
+        state.loggedIn = false
+    }
+}
+
+struct AIKeyView: View {
+    @EnvironmentObject var state: AppState
+    @Environment(\.dismiss) var dismiss
+    @State private var password = ""
+    @State private var key = ""
+    @State private var busy = false
+    @State private var error = ""
+    @State private var success = ""
+
+    var body: some View {
+        Form {
+            Section {
+                Text("Key 直接保存到服务器，不会出现在聊天里")
+                    .font(.subheadline).foregroundColor(.secondary)
+                SecureField("当前登录密码", text: $password)
+                SecureField("新的 Groq API Key", text: $key)
+            }
+            if !error.isEmpty {
+                Section { Text(error).foregroundColor(.red) }
+            }
+            if !success.isEmpty {
+                Section { Text(success).foregroundColor(.green) }
+            }
+            Section {
+                Button("保存") { Task { await save() } }
+                    .disabled(busy || password.isEmpty || key.isEmpty)
+            }
+        }
+        .navigationTitle("AI 设置")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("关闭") { dismiss() }
             }
         }
     }
 
-    // target=_blank 的链接：本站在本页打开，外站去 Safari
-    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
-                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = navigationAction.request.url {
-            if let host = url.host, allowedHosts.contains(host) {
-                webView.load(URLRequest(url: url))
-            } else {
-                UIApplication.shared.open(url)
-            }
+    private func save() async {
+        busy = true
+        error = ""
+        success = ""
+        do {
+            _ = try await state.api.updateAIKey(password: password, key: key)
+            success = "Groq API Key 已更新"
+            key = ""
+        } catch {
+            error = error.localizedDescription
         }
-        return nil
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        webView.scrollView.refreshControl?.endRefreshing()
-    }
-
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        showErrorPage(webView, error: error)
-    }
-
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        showErrorPage(webView, error: error)
-    }
-
-    private func showErrorPage(_ webView: WKWebView, error: Error) {
-        webView.scrollView.refreshControl?.endRefreshing()
-        if (error as NSError).code == NSURLErrorCancelled { return }
-        let html = """
-        <!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-        <style>body{font-family:-apple-system,sans-serif;text-align:center;padding:80px 24px;color:#333}
-        a{display:inline-block;margin-top:20px;padding:12px 28px;background:#f5821f;color:#fff;border-radius:10px;text-decoration:none;font-size:17px}</style></head>
-        <body><h2>网络连接失败</h2><p>请检查网络后重试</p><a href="\(homeURL.absoluteString)">重新加载</a></body></html>
-        """
-        webView.loadHTMLString(html, baseURL: nil)
+        busy = false
     }
 }
