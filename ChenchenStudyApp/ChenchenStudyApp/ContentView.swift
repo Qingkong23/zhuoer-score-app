@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import PhotosUI
+import PDFKit
 
 // 晨晨学习专用原生 App：SwiftUI 界面，数据连 cuoti.zhuoerx.cn，与网页版共通。
 private let subjects = ["语文", "数学", "英语", "科学"]
@@ -124,10 +126,12 @@ struct RecognizedQuestion: Codable, Hashable {
     var knowledgePoints: [String]
     var figureDescription: String?
     var figureBox: [Double]?
+    var figurePage: Int?
     var figure: String?
 
     enum CodingKeys: String, CodingKey {
         case subject, question, figure
+        case figurePage = "figure_page"
         case myAnswer = "my_answer"
         case correctAnswer = "correct_answer"
         case analysisSteps = "analysis_steps"
@@ -150,11 +154,13 @@ struct PaperQuestion: Codable, Hashable {
     var text: String
     var figureDescription: String?
     var figureBox: [Double]?
+    var figurePage: Int?
     var figure: String?
     enum CodingKeys: String, CodingKey {
         case no, text, figure
         case figureDescription = "figure_description"
         case figureBox = "figure_box"
+        case figurePage = "figure_page"
     }
 }
 
@@ -290,16 +296,23 @@ final class APIClient: ObservableObject {
     }
 
     func upload<T: Decodable>(_ path: String, imageData: Data) async throws -> T {
+        try await upload(_: path, imageDatas: [imageData])
+    }
+
+    func upload<T: Decodable>(_ path: String, imageDatas: [Data]) async throws -> T {
         let boundary = "Boundary-\(UUID().uuidString)"
         var req = makeRequest(path, method: "POST")
         req.setValue("multipart/form-data; boundary=\(boundary)",
                      forHTTPHeaderField: "Content-Type")
         var body = Data()
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
-        body.append("Content-Disposition: form-data; name=\"photo\"; filename=\"photo.jpg\"\r\n".data(using: .utf8)!)
-        body.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
-        body.append(imageData)
-        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        for (i, imageData) in imageDatas.enumerated() {
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"photo\"; filename=\"page\(i + 1).jpg\"\r\n".data(using: .utf8)!)
+            body.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+            body.append(imageData)
+            body.append("\r\n".data(using: .utf8)!)
+        }
+        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
         req.httpBody = body
         let (data, resp) = try await session.data(for: req)
         try check(data, resp)
@@ -414,8 +427,8 @@ extension APIClient {
         return resp.items
     }
     func aiStatus() async throws -> AIStatusResponse { try await get("/api/ai/status") }
-    func recognize(imageData: Data) async throws -> RecognizeResponse {
-        try await upload("/api/ai/recognize", imageData: imageData)
+    func recognize(imageDatas: [Data]) async throws -> RecognizeResponse {
+        try await upload("/api/ai/recognize", imageDatas: imageDatas)
     }
     func saveRecognized(_ body: SaveRecognizedBody) async throws -> OKResponse {
         try await send("/api/ai/save-recognized", method: "POST", body: body)
@@ -431,8 +444,8 @@ extension APIClient {
             "/api/ai/variants", method: "POST", body: VariantsBody(mistakeId: id))
         return resp.variants
     }
-    func paper(imageData: Data) async throws -> [PaperQuestion] {
-        let resp: PaperResponse = try await upload("/api/ai/paper", imageData: imageData)
+    func paper(imageDatas: [Data]) async throws -> [PaperQuestion] {
+        let resp: PaperResponse = try await upload("/api/ai/paper", imageDatas: imageDatas)
         return resp.questions
     }
     func knowledge() async throws -> KnowledgeResponse { try await get("/api/knowledge") }
@@ -692,6 +705,113 @@ struct ImagePicker: UIViewControllerRepresentable {
             parent.dismiss()
         }
     }
+}
+
+struct MultiImagePicker: UIViewControllerRepresentable {
+    @Binding var images: [UIImage]
+    @Environment(\.dismiss) var dismiss
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration()
+        config.filter = .images
+        config.selectionLimit = max(1, 4 - images.count)
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ vc: PHPickerViewController, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        var parent: MultiImagePicker
+        init(_ parent: MultiImagePicker) { self.parent = parent }
+        func picker(_ picker: PHPickerViewController,
+                    didFinishPicking results: [PHPickerResult]) {
+            parent.dismiss()
+            for result in results {
+                result.itemProvider.loadObject(ofClass: UIImage.self) { obj, _ in
+                    if let img = obj as? UIImage {
+                        DispatchQueue.main.async {
+                            if self.parent.images.count < 4 {
+                                self.parent.images.append(img)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct PageStrip: View {
+    @Binding var images: [UIImage]
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(Array(images.enumerated()), id: \.offset) { idx, img in
+                    ZStack(alignment: .topTrailing) {
+                        Image(uiImage: img)
+                            .resizable().scaledToFill()
+                            .frame(width: 110, height: 140)
+                            .clipped().cornerRadius(12)
+                        Text("第\(idx + 1)页")
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.black.opacity(0.55))
+                            .foregroundColor(.white).cornerRadius(6)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity,
+                                   alignment: .bottomLeading)
+                            .padding(6)
+                        Button {
+                            images.remove(at: idx)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundColor(.white)
+                                .background(Circle().fill(Color.black.opacity(0.45)))
+                        }
+                        .padding(4)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct PDFPreviewView: View {
+    var url: URL
+    @Environment(\.dismiss) var dismiss
+    @State private var showShare = false
+    var body: some View {
+        NavigationStack {
+            PDFKitView(url: url)
+                .navigationTitle(url.lastPathComponent)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("关闭") { dismiss() }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            showShare = true
+                        } label: { Image(systemName: "square.and.arrow.up") }
+                    }
+                }
+                .sheet(isPresented: $showShare) {
+                    ShareSheet(items: [url])
+                }
+        }
+    }
+}
+
+struct PDFKitView: UIViewRepresentable {
+    var url: URL
+    func makeUIView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.autoScales = true
+        view.document = PDFDocument(url: url)
+        return view
+    }
+    func updateUIView(_ view: PDFView, context: Context) {}
 }
 
 func elapsedText(_ label: String, _ startedAt: Date?) -> String {
@@ -1343,8 +1463,10 @@ struct EditMistakeView: View {
 
 struct CaptureView: View {
     @EnvironmentObject var state: AppState
-    @State private var image: UIImage?
-    @State private var pickerSource: UIImagePickerController.SourceType?
+    @State private var images: [UIImage] = []
+    @State private var cameraImage: UIImage?
+    @State private var showCamera = false
+    @State private var showAlbum = false
     @State private var busy = false
     @State private var error = ""
     @State private var questions: [RecognizedQuestion] = []
@@ -1355,19 +1477,21 @@ struct CaptureView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("拍下错题，AI 自动拆题、给正确答案和解析")
+                Text("拍下错题，AI 自动拆题、给正确答案和解析。一道题跨两页时，按顺序添加两页照片，AI 会自动拼接成一道题（最多 4 页）")
                     .foregroundColor(.secondary)
                 HStack(spacing: 12) {
-                    Button { pickerSource = .camera } label: {
-                        Label("拍照", systemImage: "camera.fill")
+                    Button { showCamera = true } label: {
+                        Label(images.isEmpty ? "拍照" : "再拍一页", systemImage: "camera.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent).controlSize(.large)
-                    Button { pickerSource = .photoLibrary } label: {
-                        Label("相册", systemImage: "photo.on.rectangle")
+                    .disabled(images.count >= 4)
+                    Button { showAlbum = true } label: {
+                        Label("相册多选", systemImage: "photo.on.rectangle")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered).controlSize(.large)
+                    .disabled(images.count >= 4)
                 }
                 NavigationLink { PaperView() } label: {
                     Label("拍卷子去手写", systemImage: "doc.text.viewfinder")
@@ -1375,18 +1499,16 @@ struct CaptureView: View {
                 }
                 .buttonStyle(.bordered)
 
-                if let image {
-                    Image(uiImage: image)
-                        .resizable().scaledToFit()
-                        .cornerRadius(16)
+                if !images.isEmpty {
+                    PageStrip(images: $images)
                     Button {
-                        Task { await recognize(image) }
+                        Task { await recognize() }
                     } label: {
                         if busy {
                             TimelineView(.periodic(from: .now, by: 1)) { _ in HStack { ProgressView(); Text(elapsedText("AI 识别中", startedAt)) } }
                                 .frame(maxWidth: .infinity)
                         } else {
-                            Label("开始识别", systemImage: "sparkles")
+                            Label("开始识别（\(images.count) 页）", systemImage: "sparkles")
                                 .frame(maxWidth: .infinity)
                         }
                     }
@@ -1423,13 +1545,23 @@ struct CaptureView: View {
             .padding()
         }
         .navigationTitle("拍照录入")
-        .sheet(item: $pickerSource) { source in
-            ImagePicker(sourceType: source, image: $image)
+        .sheet(isPresented: $showCamera) {
+            ImagePicker(sourceType: .camera, image: $cameraImage)
+        }
+        .sheet(isPresented: $showAlbum) {
+            MultiImagePicker(images: $images)
+        }
+        .onChange(of: cameraImage) { _, newValue in
+            if let newValue, images.count < 4 {
+                images.append(newValue)
+                cameraImage = nil
+            }
         }
     }
 
-    private func recognize(_ image: UIImage) async {
-        guard let data = jpegData(image) else {
+    private func recognize() async {
+        let datas = images.compactMap { jpegData($0) }
+        guard datas.count == images.count, !datas.isEmpty else {
             error = "照片处理失败，请重试"
             return
         }
@@ -1438,7 +1570,7 @@ struct CaptureView: View {
         error = ""
         savedMessage = ""
         do {
-            let resp = try await state.api.recognize(imageData: data)
+            let resp = try await state.api.recognize(imageDatas: datas)
             questions = resp.questions
             photoName = resp.photo
         } catch {
@@ -1456,7 +1588,7 @@ struct CaptureView: View {
             savedMessage = "已保存 \(questions.count) 道错题"
             questions = []
             photoName = ""
-            image = nil
+            images = []
         } catch {
             self.error = error.localizedDescription
         }
@@ -1514,43 +1646,49 @@ struct RecognizedCard: View {
 
 struct PaperView: View {
     @EnvironmentObject var state: AppState
-    @State private var image: UIImage?
-    @State private var pickerSource: UIImagePickerController.SourceType?
+    @State private var images: [UIImage] = []
+    @State private var cameraImage: UIImage?
+    @State private var showCamera = false
+    @State private var showAlbum = false
     @State private var busy = false
     @State private var error = ""
     @State private var questions: [PaperQuestion] = []
     @State private var title = "试卷重做"
-    @State private var shareURL: URL?
+    @State private var subject = "数学"
+    @State private var saved = false
+    @State private var savedMessage = ""
+    @State private var pdfURL: URL?
     @State private var startedAt: Date?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("拍下做过的卷子，AI 只留印刷题目，去掉手写和批改痕迹，生成干净的 A4 试卷 PDF")
+                Text("拍下做过的卷子，AI 只留印刷题目，去掉手写和批改痕迹。一道题跨两页时按顺序添加两页，AI 会自动拼接（最多 4 页）。识别后先存入错题本，再生成 PDF")
                     .foregroundColor(.secondary)
                 HStack(spacing: 12) {
-                    Button { pickerSource = .camera } label: {
-                        Label("拍照", systemImage: "camera.fill")
+                    Button { showCamera = true } label: {
+                        Label(images.isEmpty ? "拍照" : "再拍一页", systemImage: "camera.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent).controlSize(.large)
-                    Button { pickerSource = .photoLibrary } label: {
-                        Label("相册", systemImage: "photo.on.rectangle")
+                    .disabled(images.count >= 4)
+                    Button { showAlbum = true } label: {
+                        Label("相册多选", systemImage: "photo.on.rectangle")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered).controlSize(.large)
+                    .disabled(images.count >= 4)
                 }
-                if let image {
-                    Image(uiImage: image)
-                        .resizable().scaledToFit().cornerRadius(16)
+                if !images.isEmpty {
+                    PageStrip(images: $images)
                     Button {
-                        Task { await extract(image) }
+                        Task { await extract() }
                     } label: {
                         if busy {
                             TimelineView(.periodic(from: .now, by: 1)) { _ in HStack { ProgressView(); Text(elapsedText("AI 提取中", startedAt)) } }
                                 .frame(maxWidth: .infinity)
                         } else {
-                            Label("提取印刷题目", systemImage: "sparkles")
+                            Label("提取印刷题目（\(images.count) 页）", systemImage: "sparkles")
                                 .frame(maxWidth: .infinity)
                         }
                     }
@@ -1586,37 +1724,94 @@ struct PaperView: View {
                         .background(Color(.secondarySystemBackground))
                         .cornerRadius(14)
                     }
+                    HStack {
+                        Text("存入错题本的学科")
+                        Spacer()
+                        Picker("学科", selection: $subject) {
+                            ForEach(subjects, id: \.self) { Text($0).tag($0) }
+                        }
+                        .pickerStyle(.menu)
+                    }
+                    if !savedMessage.isEmpty {
+                        Label(savedMessage, systemImage: "checkmark.circle.fill")
+                            .foregroundColor(.green)
+                    }
                     Button {
-                        Task { await makePDF() }
+                        Task { await saveToNotebook() }
                     } label: {
-                        Label("生成 A4 PDF", systemImage: "doc.richtext")
+                        Label(saved ? "已存入错题本" : "先存入错题本",
+                              systemImage: "tray.and.arrow.down.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(busy || questions.isEmpty || saved)
+                    Button {
+                        Task { await makePDF() }
+                    } label: {
+                        Label("生成并查看 A4 PDF", systemImage: "doc.richtext")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered).controlSize(.large)
                     .disabled(busy || questions.isEmpty)
                 }
             }
             .padding()
         }
         .navigationTitle("拍卷子去手写")
-        .sheet(item: $pickerSource) { source in
-            ImagePicker(sourceType: source, image: $image)
+        .sheet(isPresented: $showCamera) {
+            ImagePicker(sourceType: .camera, image: $cameraImage)
         }
-        .sheet(item: $shareURL) { url in
-            ShareSheet(items: [url])
+        .sheet(isPresented: $showAlbum) {
+            MultiImagePicker(images: $images)
+        }
+        .sheet(item: $pdfURL) { url in
+            PDFPreviewView(url: url)
+        }
+        .onChange(of: cameraImage) { _, newValue in
+            if let newValue, images.count < 4 {
+                images.append(newValue)
+                cameraImage = nil
+            }
         }
     }
 
-    private func extract(_ image: UIImage) async {
-        guard let data = jpegData(image) else {
+    private func extract() async {
+        let datas = images.compactMap { jpegData($0) }
+        guard datas.count == images.count, !datas.isEmpty else {
             error = "照片处理失败，请重试"
             return
         }
         busy = true
         startedAt = Date()
         error = ""
+        saved = false
+        savedMessage = ""
         do {
-            questions = try await state.api.paper(imageData: data)
+            questions = try await state.api.paper(imageDatas: datas)
+        } catch {
+            self.error = error.localizedDescription
+        }
+        busy = false
+    }
+
+    private func saveToNotebook() async {
+        busy = true
+        error = ""
+        do {
+            let items = questions.map { q in
+                RecognizedQuestion(
+                    subject: subject, question: q.text, myAnswer: "",
+                    correctAnswer: "", analysisSteps: [], errorCause: "",
+                    knowledgePoints: [],
+                    figureDescription: q.figureDescription,
+                    figureBox: q.figureBox, figurePage: q.figurePage,
+                    figure: q.figure)
+            }
+            _ = try await state.api.saveRecognized(
+                SaveRecognizedBody(questions: items, photo: "",
+                                  source: "拍卷子"))
+            saved = true
+            savedMessage = "已存入错题本 \(items.count) 道（\(subject)）"
         } catch {
             self.error = error.localizedDescription
         }
@@ -1627,7 +1822,7 @@ struct PaperView: View {
         busy = true
         error = ""
         do {
-            shareURL = try await state.api.downloadPost(
+            pdfURL = try await state.api.downloadPost(
                 "/api/paper/pdf",
                 body: PaperPDFBody(title: title, questions: questions),
                 filename: "\(title).pdf")
@@ -2044,7 +2239,7 @@ struct PrintView: View {
                     if busy {
                         HStack { ProgressView(); Text("生成中…") }
                     } else {
-                        Label("生成 A4 PDF", systemImage: "printer.fill")
+                        Label("生成并查看 A4 PDF", systemImage: "printer.fill")
                     }
                 }
                 .disabled(busy)
@@ -2052,7 +2247,7 @@ struct PrintView: View {
         }
         .navigationTitle("打印错题")
         .sheet(item: $shareURL) { url in
-            ShareSheet(items: [url])
+            PDFPreviewView(url: url)
         }
     }
 
