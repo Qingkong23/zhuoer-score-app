@@ -651,17 +651,23 @@ struct ImagePicker: UIViewControllerRepresentable {
     }
 }
 
+func elapsedText(_ label: String, _ startedAt: Date?) -> String {
+    guard let startedAt else { return label + "…" }
+    let sec = Int(Date().timeIntervalSince(startedAt))
+    return sec > 3 ? "\(label)… \(sec) 秒" : label + "…"
+}
+
 func jpegData(_ image: UIImage) -> Data? {
-    let maxSide: CGFloat = 2000
+    let maxSide: CGFloat = 1600
     let size = image.size
     if max(size.width, size.height) > maxSide {
         let scale = maxSide / max(size.width, size.height)
         let newSize = CGSize(width: size.width * scale, height: size.height * scale)
         let renderer = UIGraphicsImageRenderer(size: newSize)
         let resized = renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: newSize)) }
-        return resized.jpegData(compressionQuality: 0.82)
+        return resized.jpegData(compressionQuality: 0.72)
     }
-    return image.jpegData(compressionQuality: 0.82)
+    return image.jpegData(compressionQuality: 0.72)
 }
 
 // MARK: - Home
@@ -1269,6 +1275,7 @@ struct CaptureView: View {
     @State private var questions: [RecognizedQuestion] = []
     @State private var photoName = ""
     @State private var savedMessage = ""
+    @State private var startedAt: Date?
 
     var body: some View {
         ScrollView {
@@ -1301,7 +1308,7 @@ struct CaptureView: View {
                         Task { await recognize(image) }
                     } label: {
                         if busy {
-                            HStack { ProgressView(); Text("AI 识别中…") }
+                            TimelineView(.periodic(from: .now, by: 1)) { _ in HStack { ProgressView(); Text(elapsedText("AI 识别中", startedAt)) } }
                                 .frame(maxWidth: .infinity)
                         } else {
                             Label("开始识别", systemImage: "sparkles")
@@ -1352,6 +1359,7 @@ struct CaptureView: View {
             return
         }
         busy = true
+        startedAt = Date()
         error = ""
         savedMessage = ""
         do {
@@ -1436,6 +1444,7 @@ struct PaperView: View {
     @State private var questions: [PaperQuestion] = []
     @State private var title = "试卷重做"
     @State private var shareURL: URL?
+    @State private var startedAt: Date?
 
     var body: some View {
         ScrollView {
@@ -1461,7 +1470,7 @@ struct PaperView: View {
                         Task { await extract(image) }
                     } label: {
                         if busy {
-                            HStack { ProgressView(); Text("AI 提取中…") }
+                            TimelineView(.periodic(from: .now, by: 1)) { _ in HStack { ProgressView(); Text(elapsedText("AI 提取中", startedAt)) } }
                                 .frame(maxWidth: .infinity)
                         } else {
                             Label("提取印刷题目", systemImage: "sparkles")
@@ -1525,6 +1534,7 @@ struct PaperView: View {
             return
         }
         busy = true
+        startedAt = Date()
         error = ""
         do {
             questions = try await state.api.paper(imageData: data)
