@@ -166,6 +166,30 @@ struct PaperQuestion: Codable, Hashable {
 
 struct PaperResponse: Codable { var questions: [PaperQuestion] }
 
+struct QuestionBox: Codable, Hashable {
+    var no: String
+    var box: [Double]
+}
+struct BoxPage: Codable, Hashable {
+    var original: String
+    var cleaned: String
+    var provider: String
+    var boxes: [QuestionBox]
+}
+struct BoxesResponse: Codable { var pages: [BoxPage] }
+struct BoxSelection: Codable {
+    var original: String
+    var cleaned: String
+    var provider: String
+    var no: String
+    var box: [Double]
+    var clean: Bool
+}
+struct SaveBoxesBody: Codable {
+    var subject: String
+    var selections: [BoxSelection]
+}
+
 struct KnowledgeCard: Codable, Hashable {
     var title: String
     var body: String
@@ -436,6 +460,17 @@ extension APIClient {
         try await upload("/api/ai/recognize", imageDatas: imageDatas,
                          provider: provider)
     }
+    func boxes(imageDatas: [Data],
+               provider: String) async throws -> [BoxPage] {
+        let resp: BoxesResponse = try await upload(
+            "/api/ai/boxes", imageDatas: imageDatas, provider: provider)
+        return resp.pages
+    }
+
+    func saveBoxes(_ body: SaveBoxesBody) async throws -> OKResponse {
+        try await send("/api/ai/save-boxes", method: "POST", body: body)
+    }
+
     func saveRecognized(_ body: SaveRecognizedBody) async throws -> OKResponse {
         try await send("/api/ai/save-recognized", method: "POST", body: body)
     }
@@ -1500,6 +1535,7 @@ struct CaptureView: View {
     @State private var savedMessage = ""
     @State private var startedAt: Date?
     @State private var workTask: Task<Void, Never>?
+    @State private var showBoxSelect = false
 
     var body: some View {
         ScrollView {
@@ -1529,6 +1565,14 @@ struct CaptureView: View {
 
                 if !images.isEmpty {
                     PageStrip(images: $images)
+                    Button {
+                        showBoxSelect = true
+                    } label: {
+                        Label("自动框选错题（推荐）", systemImage: "rectangle.dashed")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(busy)
                     Button {
                         workTask = Task { await recognize() }
                     } label: {
@@ -1585,6 +1629,12 @@ struct CaptureView: View {
         }
         .sheet(isPresented: $showAlbum) {
             MultiImagePicker(images: $images)
+        }
+        .sheet(isPresented: $showBoxSelect) {
+            BoxSelectView(images: images, provider: apiProvider) { count in
+                savedMessage = "已保存 \(count) 道错题到错题本"
+                images = []
+            }
         }
         .onChange(of: cameraImage) { newValue in
             if let newValue, images.count < 4 {
@@ -1680,6 +1730,230 @@ struct RecognizedCard: View {
         .padding(14)
         .background(Color(.secondarySystemBackground))
         .cornerRadius(16)
+    }
+}
+
+struct BoxSelectView: View {
+    @EnvironmentObject var state: AppState
+    @Environment(\.dismiss) var dismiss
+    var images: [UIImage]
+    var provider: String
+    var onSaved: (Int) -> Void
+
+    @State private var pages: [BoxPage] = []
+    @State private var pageIndex = 0
+    @State private var selected: Set<String> = []
+    @State private var manualBoxes: [Int: [QuestionBox]] = [:]
+    @State private var clean = true
+    @State private var manualMode = false
+    @State private var subject = "数学"
+    @State private var busy = false
+    @State private var error = ""
+    @State private var dragStart: CGPoint?
+    @State private var dragCurrent: CGPoint?
+
+    private func key(_ page: Int, _ idx: Int) -> String { "\(page)-\(idx)" }
+    private var selectedCount: Int { selected.count }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 10) {
+                Text("已自动框选题目，支持点击多选")
+                    .font(.caption).foregroundColor(.secondary)
+                if pages.count > 1 {
+                    Picker("页", selection: $pageIndex) {
+                        ForEach(pages.indices, id: \.self) { i in
+                            Text("第\(i + 1)页").tag(i)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                if busy && pages.isEmpty {
+                    Spacer()
+                    ProgressView("正在自动框题…")
+                    Spacer()
+                } else if !pages.isEmpty {
+                    pageImage
+                }
+                if !error.isEmpty {
+                    Text(error).foregroundColor(.red).font(.subheadline)
+                }
+                HStack {
+                    Picker("学科", selection: $subject) {
+                        ForEach(subjects, id: \.self) { Text($0).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    Spacer()
+                    Toggle("清除笔迹", isOn: $clean)
+                        .fixedSize()
+                    Button(manualMode ? "完成框题" : "手动框题") {
+                        manualMode.toggle()
+                    }
+                }
+                Button {
+                    Task { await save() }
+                } label: {
+                    Label(selectedCount > 0
+                          ? "保存至错题本（\(selectedCount)）"
+                          : "保存至错题本",
+                          systemImage: "tray.and.arrow.down.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+                .disabled(busy || selectedCount == 0)
+            }
+            .padding()
+            .navigationTitle("框选错题")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") { dismiss() }
+                }
+            }
+            .task { await load() }
+        }
+    }
+
+    private var allBoxes: [QuestionBox] {
+        guard pages.indices.contains(pageIndex) else { return [] }
+        return pages[pageIndex].boxes + (manualBoxes[pageIndex] ?? [])
+    }
+
+    private var pageImage: some View {
+        GeometryReader { geo in
+            let img = images[min(pageIndex, images.count - 1)]
+            let scale = min(geo.size.width / img.size.width,
+                            geo.size.height / img.size.height)
+            let w = img.size.width * scale
+            let h = img.size.height * scale
+            let ox = (geo.size.width - w) / 2
+            let oy = (geo.size.height - h) / 2
+            ZStack(alignment: .topLeading) {
+                if clean, let url = state.api.photoURL(pages[pageIndex].cleaned) {
+                    AsyncImage(url: url) { image in
+                        image.resizable().scaledToFit()
+                    } placeholder: {
+                        Image(uiImage: img).resizable().scaledToFit()
+                    }
+                    .frame(width: w, height: h)
+                    .offset(x: ox, y: oy)
+                } else {
+                    Image(uiImage: img).resizable().scaledToFit()
+                        .frame(width: w, height: h)
+                        .offset(x: ox, y: oy)
+                }
+                ForEach(Array(allBoxes.enumerated()), id: \.offset) { idx, qb in
+                    let b = qb.box
+                    let rect = CGRect(
+                        x: ox + b[0] / 1000 * w, y: oy + b[1] / 1000 * h,
+                        width: (b[2] - b[0]) / 1000 * w,
+                        height: (b[3] - b[1]) / 1000 * h)
+                    let isSel = selected.contains(key(pageIndex, idx))
+                    ZStack(alignment: .topTrailing) {
+                        Rectangle()
+                            .fill(isSel ? Color.blue.opacity(0.18)
+                                  : Color.clear)
+                            .overlay(Rectangle().stroke(
+                                isSel ? Color.blue : Color.orange,
+                                lineWidth: isSel ? 3 : 2))
+                        Image(systemName: isSel
+                              ? "checkmark.circle.fill" : "plus.circle.fill")
+                            .foregroundColor(isSel ? .blue : .orange)
+                            .background(Circle().fill(Color.white))
+                            .padding(3)
+                    }
+                    .frame(width: rect.width, height: rect.height)
+                    .offset(x: rect.minX, y: rect.minY)
+                    .onTapGesture {
+                        if !manualMode { toggle(idx) }
+                    }
+                }
+                if manualMode, let s = dragStart, let c = dragCurrent {
+                    Rectangle()
+                        .stroke(Color.blue, lineWidth: 2)
+                        .frame(width: abs(c.x - s.x), height: abs(c.y - s.y))
+                        .offset(x: min(s.x, c.x), y: min(s.y, c.y))
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .contentShape(Rectangle())
+            .gesture(manualMode ? DragGesture(minimumDistance: 8)
+                .onChanged { v in
+                    if dragStart == nil { dragStart = v.startLocation }
+                    dragCurrent = v.location
+                }
+                .onEnded { v in
+                    addManualBox(from: v.startLocation, to: v.location,
+                                 ox: ox, oy: oy, w: w, h: h)
+                    dragStart = nil
+                    dragCurrent = nil
+                } : nil)
+        }
+    }
+
+    private func toggle(_ idx: Int) {
+        let k = key(pageIndex, idx)
+        if selected.contains(k) { selected.remove(k) }
+        else { selected.insert(k) }
+    }
+
+    private func addManualBox(from s: CGPoint, to e: CGPoint,
+                              ox: CGFloat, oy: CGFloat,
+                              w: CGFloat, h: CGFloat) {
+        let x1 = max(0, min(s.x, e.x) - ox) / w * 1000
+        let y1 = max(0, min(s.y, e.y) - oy) / h * 1000
+        let x2 = min(w, max(s.x, e.x) - ox) / w * 1000
+        let y2 = min(h, max(s.y, e.y) - oy) / h * 1000
+        guard x2 - x1 > 30, y2 - y1 > 20 else { return }
+        var list = manualBoxes[pageIndex] ?? []
+        list.append(QuestionBox(no: "", box: [x1, y1, x2, y2]))
+        manualBoxes[pageIndex] = list
+        let idx = pages[pageIndex].boxes.count + list.count - 1
+        selected.insert(key(pageIndex, idx))
+    }
+
+    private func load() async {
+        guard pages.isEmpty else { return }
+        busy = true
+        do {
+            let datas = images.compactMap { jpegData($0) }
+            pages = try await state.api.boxes(imageDatas: datas,
+                                              provider: provider)
+            if pages.allSatisfy({ $0.boxes.isEmpty }) {
+                error = "没有自动框到题目，可用手动框题拖框"
+                manualMode = true
+            }
+        } catch {
+            self.error = error.localizedDescription
+            manualMode = true
+        }
+        busy = false
+    }
+
+    private func save() async {
+        busy = true
+        error = ""
+        var selections: [BoxSelection] = []
+        for (pi, page) in pages.enumerated() {
+            let boxes = page.boxes + (manualBoxes[pi] ?? [])
+            for (idx, qb) in boxes.enumerated()
+            where selected.contains(key(pi, idx)) {
+                selections.append(BoxSelection(
+                    original: page.original, cleaned: page.cleaned,
+                    provider: page.provider, no: qb.no, box: qb.box,
+                    clean: clean))
+            }
+        }
+        do {
+            let resp = try await state.api.saveBoxes(
+                SaveBoxesBody(subject: subject, selections: selections))
+            _ = resp
+            onSaved(selections.count)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+        busy = false
     }
 }
 
