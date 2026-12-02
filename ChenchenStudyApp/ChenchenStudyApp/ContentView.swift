@@ -1551,7 +1551,7 @@ struct CaptureView: View {
         .sheet(isPresented: $showAlbum) {
             MultiImagePicker(images: $images)
         }
-        .onChange(of: cameraImage) { _, newValue in
+        .onChange(of: cameraImage) { newValue in
             if let newValue, images.count < 4 {
                 images.append(newValue)
                 cameraImage = nil
@@ -1767,7 +1767,7 @@ struct PaperView: View {
         .sheet(item: $pdfURL) { url in
             PDFPreviewView(url: url)
         }
-        .onChange(of: cameraImage) { _, newValue in
+        .onChange(of: cameraImage) { newValue in
             if let newValue, images.count < 4 {
                 images.append(newValue)
                 cameraImage = nil
