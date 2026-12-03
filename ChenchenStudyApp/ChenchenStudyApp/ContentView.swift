@@ -2180,9 +2180,10 @@ struct BoxSelectView: View {
                                 .fill(Color.blue)
                                 .overlay(Circle().stroke(Color.white,
                                                          lineWidth: 2))
-                                .frame(width: 38, height: 38)
+                                .frame(width: 48, height: 48)
                                 .contentShape(Circle())
-                                .offset(x: cx - 19, y: cy - 19)
+                                .offset(x: cx - 24, y: cy - 24)
+                                .zIndex(10)
                                 .highPriorityGesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("boxArea"))
                                     .onChanged { v in
                                         let nx = Double(
@@ -2222,7 +2223,7 @@ struct BoxSelectView: View {
             .frame(width: geo.size.width, height: geo.size.height)
             .coordinateSpace(name: "boxArea")
             .contentShape(Rectangle())
-            .highPriorityGesture(manualMode ? DragGesture(minimumDistance: 0)
+            .highPriorityGesture(manualMode ? DragGesture(minimumDistance: 0, coordinateSpace: .named("boxArea"))
                 .onChanged { v in
                     if dragStart == nil { dragStart = v.startLocation }
                     dragCurrent = v.location
