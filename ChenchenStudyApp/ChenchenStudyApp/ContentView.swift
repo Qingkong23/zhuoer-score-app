@@ -584,7 +584,6 @@ struct LoginView: View {
     @State private var password = ""
     @State private var busy = false
     @State private var error = ""
-    @FocusState private var inputFocused: Bool
 
     var body: some View {
         VStack(spacing: 22) {
@@ -973,7 +972,7 @@ struct ChatView: View {
                 }
             }
             HStack(spacing: 10) {
-                TextField("有什么想了解的吗？", text: $input, axis: .vertical).focused($inputFocused)
+                TextField("有什么想了解的吗？", text: $input, axis: .vertical)
                     .lineLimit(1...4)
                     .padding(12)
                     .background(Color(.secondarySystemBackground))
@@ -993,7 +992,6 @@ struct ChatView: View {
             .padding()
         }
         .navigationTitle("AI对话")
-        .toolbar { ToolbarItem(placement: .keyboard) { Button("完成") { inputFocused = false } } }
     }
 
     private func pill(_ title: String, _ icon: String,
