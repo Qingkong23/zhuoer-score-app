@@ -2006,6 +2006,7 @@ struct BoxSelectView: View {
     @State private var activeIdx: Int? = nil
     @State private var moveOrigin: [Double]? = nil
     @State private var boxStartedAt = Date()
+    @State private var deletedBoxes: Set<String> = []
 
     private func key(_ page: Int, _ idx: Int) -> String { "\(page)-\(idx)" }
     private var selectedCount: Int { selected.count }
@@ -2122,6 +2123,7 @@ struct BoxSelectView: View {
                         .offset(x: ox, y: oy)
                 }
                 ForEach(Array(allBoxes.enumerated()), id: \.offset) { idx, qb in
+                    if !deletedBoxes.contains(key(pageIndex, idx)) {
                     let b = qb.box
                     let rect = CGRect(
                         x: ox + b[0] / 1000 * w, y: oy + b[1] / 1000 * h,
@@ -2196,6 +2198,8 @@ struct BoxSelectView: View {
                                         setBox(idx, nb)
                                     })
                         }
+                    }
+                }
                     }
                 }
                 if manualMode, let s = dragStart, let c = dragCurrent {
@@ -2274,7 +2278,8 @@ struct BoxSelectView: View {
         for (pi, page) in pages.enumerated() {
             let boxes = page.boxes + (manualBoxes[pi] ?? [])
             for (idx, qb) in boxes.enumerated()
-            where selected.contains(key(pi, idx)) {
+            where selected.contains(key(pi, idx))
+                && !deletedBoxes.contains(key(pi, idx)) {
                 selections.append(BoxSelection(
                     original: page.original, cleaned: page.cleaned,
                     provider: page.provider, no: qb.no,
