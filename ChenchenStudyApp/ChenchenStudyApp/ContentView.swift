@@ -2000,6 +2000,8 @@ struct BoxSelectView: View {
     @State private var error = ""
     @State private var dragStart: CGPoint?
     @State private var dragCurrent: CGPoint?
+    @State private var boxOverrides: [String: [Double]] = [:]
+    @State private var activeIdx: Int? = nil
 
     private func key(_ page: Int, _ idx: Int) -> String { "\(page)-\(idx)" }
     private var selectedCount: Int { selected.count }
@@ -2007,7 +2009,7 @@ struct BoxSelectView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 10) {
-                Text("已自动框选题目，带红叉/扣分的已预选，支持点击多选")
+                Text("点框选中，再点一次取消；选中后拖动框可移动，拖四角可调整大小")
                     .font(.caption).foregroundColor(.secondary)
                 if pages.count > 1 {
                     Picker("页", selection: $pageIndex) {
@@ -2065,7 +2067,20 @@ struct BoxSelectView: View {
 
     private var allBoxes: [QuestionBox] {
         guard pages.indices.contains(pageIndex) else { return [] }
-        return pages[pageIndex].boxes + (manualBoxes[pageIndex] ?? [])
+        let raw = pages[pageIndex].boxes + (manualBoxes[pageIndex] ?? [])
+        return raw.enumerated().map { idx, qb in
+            var q = qb
+            if let o = boxOverrides[key(pageIndex, idx)] { q.box = o }
+            return q
+        }
+    }
+
+    private func setBox(_ idx: Int, _ box: [Double]) {
+        var b = box
+        b[0] = max(0, min(b[0], 970)); b[1] = max(0, min(b[1], 970))
+        b[2] = max(b[0] + 30, min(b[2], 1000))
+        b[3] = max(b[1] + 20, min(b[3], 1000))
+        boxOverrides[key(pageIndex, idx)] = b
     }
 
     private var pageImage: some View {
@@ -2114,7 +2129,53 @@ struct BoxSelectView: View {
                     .frame(width: rect.width, height: rect.height)
                     .offset(x: rect.minX, y: rect.minY)
                     .onTapGesture {
-                        if !manualMode { toggle(idx) }
+                        if !manualMode {
+                            toggle(idx)
+                            activeIdx = idx
+                        }
+                    }
+                    .gesture(!manualMode && activeIdx == idx
+                        ? DragGesture(minimumDistance: 4)
+                            .onChanged { v in
+                                let dx = Double(v.translation.width / w * 1000)
+                                let dy = Double(v.translation.height / h * 1000)
+                                if dragStart == nil {
+                                    dragStart = CGPoint(x: b[0], y: b[1])
+                                }
+                                let sx = Double(dragStart?.x ?? 0)
+                                let sy = Double(dragStart?.y ?? 0)
+                                setBox(idx, [sx + dx, sy + dy,
+                                             sx + dx + (b[2] - b[0]),
+                                             sy + dy + (b[3] - b[1])])
+                            }
+                            .onEnded { _ in dragStart = nil }
+                        : nil)
+                    if !manualMode && activeIdx == idx {
+                        ForEach(0..<4, id: \.self) { corner in
+                            let cx = (corner == 1 || corner == 3)
+                                ? rect.maxX : rect.minX
+                            let cy = corner >= 2 ? rect.maxY : rect.minY
+                            Circle()
+                                .fill(Color.blue)
+                                .overlay(Circle().stroke(Color.white,
+                                                         lineWidth: 2))
+                                .frame(width: 26, height: 26)
+                                .offset(x: cx - 13, y: cy - 13)
+                                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("boxArea"))
+                                    .onChanged { v in
+                                        let nx = Double(
+                                            (v.location.x - ox) / w * 1000)
+                                        let ny = Double(
+                                            (v.location.y - oy) / h * 1000)
+                                        var nb = b
+                                        if corner == 0 || corner == 2 {
+                                            nb[0] = nx
+                                        } else { nb[2] = nx }
+                                        if corner < 2 { nb[1] = ny }
+                                        else { nb[3] = ny }
+                                        setBox(idx, nb)
+                                    })
+                        }
                     }
                 }
                 if manualMode, let s = dragStart, let c = dragCurrent {
@@ -2125,8 +2186,9 @@ struct BoxSelectView: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
+            .coordinateSpace(name: "boxArea")
             .contentShape(Rectangle())
-            .gesture(manualMode ? DragGesture(minimumDistance: 8)
+            .gesture(manualMode ? DragGesture(minimumDistance: 2)
                 .onChanged { v in
                     if dragStart == nil { dragStart = v.startLocation }
                     dragCurrent = v.location
@@ -2195,7 +2257,8 @@ struct BoxSelectView: View {
             where selected.contains(key(pi, idx)) {
                 selections.append(BoxSelection(
                     original: page.original, cleaned: page.cleaned,
-                    provider: page.provider, no: qb.no, box: qb.box,
+                    provider: page.provider, no: qb.no,
+                    box: boxOverrides[key(pi, idx)] ?? qb.box,
                     clean: clean))
             }
         }
