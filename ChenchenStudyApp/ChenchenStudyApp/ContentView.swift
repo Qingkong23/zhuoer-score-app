@@ -2198,8 +2198,18 @@ struct BoxSelectView: View {
                                         setBox(idx, nb)
                                     })
                         }
+                        Button {
+                            deletedBoxes.insert(key(pageIndex, idx))
+                            selected.remove(key(pageIndex, idx))
+                            activeIdx = nil
+                        } label: {
+                            Image(systemName: "trash.circle.fill")
+                                .font(.title2)
+                                .foregroundColor(.red)
+                                .background(Circle().fill(Color.white))
+                        }
+                        .offset(x: rect.minX - 12, y: rect.minY - 12)
                     }
-                }
                     }
                 }
                 if manualMode, let s = dragStart, let c = dragCurrent {
