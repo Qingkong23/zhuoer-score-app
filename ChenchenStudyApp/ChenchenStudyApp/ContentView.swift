@@ -2002,6 +2002,7 @@ struct BoxSelectView: View {
     @State private var dragCurrent: CGPoint?
     @State private var boxOverrides: [String: [Double]] = [:]
     @State private var activeIdx: Int? = nil
+    @State private var moveOrigin: [Double]? = nil
 
     private func key(_ page: Int, _ idx: Int) -> String { "\(page)-\(idx)" }
     private var selectedCount: Int { selected.count }
@@ -2128,27 +2129,31 @@ struct BoxSelectView: View {
                     }
                     .frame(width: rect.width, height: rect.height)
                     .offset(x: rect.minX, y: rect.minY)
-                    .onTapGesture {
-                        if !manualMode {
-                            toggle(idx)
-                            activeIdx = idx
-                        }
-                    }
-                    .gesture(!manualMode && activeIdx == idx
-                        ? DragGesture(minimumDistance: 4)
+                    .highPriorityGesture(!manualMode
+                        ? DragGesture(minimumDistance: 0)
                             .onChanged { v in
-                                let dx = Double(v.translation.width / w * 1000)
-                                let dy = Double(v.translation.height / h * 1000)
-                                if dragStart == nil {
-                                    dragStart = CGPoint(x: b[0], y: b[1])
+                                if moveOrigin == nil {
+                                    moveOrigin = b
+                                    activeIdx = idx
                                 }
-                                let sx = Double(dragStart?.x ?? 0)
-                                let sy = Double(dragStart?.y ?? 0)
-                                setBox(idx, [sx + dx, sy + dy,
-                                             sx + dx + (b[2] - b[0]),
-                                             sy + dy + (b[3] - b[1])])
+                                guard let o = moveOrigin else { return }
+                                let dx = Double(
+                                    v.translation.width / w * 1000)
+                                let dy = Double(
+                                    v.translation.height / h * 1000)
+                                if abs(v.translation.width) > 6
+                                    || abs(v.translation.height) > 6 {
+                                    setBox(idx, [o[0] + dx, o[1] + dy,
+                                                 o[2] + dx, o[3] + dy])
+                                }
                             }
-                            .onEnded { _ in dragStart = nil }
+                            .onEnded { v in
+                                if abs(v.translation.width) <= 6
+                                    && abs(v.translation.height) <= 6 {
+                                    toggle(idx)
+                                }
+                                moveOrigin = nil
+                            }
                         : nil)
                     if !manualMode && activeIdx == idx {
                         ForEach(0..<4, id: \.self) { corner in
@@ -2159,9 +2164,10 @@ struct BoxSelectView: View {
                                 .fill(Color.blue)
                                 .overlay(Circle().stroke(Color.white,
                                                          lineWidth: 2))
-                                .frame(width: 26, height: 26)
-                                .offset(x: cx - 13, y: cy - 13)
-                                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("boxArea"))
+                                .frame(width: 38, height: 38)
+                                .contentShape(Circle())
+                                .offset(x: cx - 19, y: cy - 19)
+                                .highPriorityGesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("boxArea"))
                                     .onChanged { v in
                                         let nx = Double(
                                             (v.location.x - ox) / w * 1000)
@@ -2188,7 +2194,7 @@ struct BoxSelectView: View {
             .frame(width: geo.size.width, height: geo.size.height)
             .coordinateSpace(name: "boxArea")
             .contentShape(Rectangle())
-            .gesture(manualMode ? DragGesture(minimumDistance: 2)
+            .highPriorityGesture(manualMode ? DragGesture(minimumDistance: 0)
                 .onChanged { v in
                     if dragStart == nil { dragStart = v.startLocation }
                     dragCurrent = v.location
