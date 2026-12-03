@@ -993,6 +993,7 @@ struct ChatView: View {
             .padding()
         }
         .navigationTitle("AI对话")
+        .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("完成") { inputFocused = false } } }
     }
 
     private func pill(_ title: String, _ icon: String,
