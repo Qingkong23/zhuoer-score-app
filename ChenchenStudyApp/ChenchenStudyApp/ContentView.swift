@@ -170,6 +170,7 @@ struct QuestionBox: Codable, Hashable {
     var no: String
     var box: [Double]
     var wrong: Bool?
+    var text: String?
 }
 struct BoxPage: Codable, Hashable {
     var original: String
@@ -185,6 +186,7 @@ struct BoxSelection: Codable {
     var no: String
     var box: [Double]
     var clean: Bool
+    var text: String
 }
 struct SaveBoxesBody: Codable {
     var subject: String
@@ -2265,7 +2267,7 @@ struct BoxSelectView: View {
                     original: page.original, cleaned: page.cleaned,
                     provider: page.provider, no: qb.no,
                     box: boxOverrides[key(pi, idx)] ?? qb.box,
-                    clean: clean))
+                    clean: clean, text: qb.text ?? ""))
             }
         }
         do {
