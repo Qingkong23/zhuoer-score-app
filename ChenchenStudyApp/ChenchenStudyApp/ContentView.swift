@@ -1658,6 +1658,106 @@ struct EditMistakeView: View {
 
 // MARK: - Capture
 
+
+struct CropRangeView: View {
+    @Binding var images: [UIImage]
+    @Environment(\.dismiss) var dismiss
+    @State private var page = 0
+    @State private var rect = CGRect(x: 0.05, y: 0.05, width: 0.9, height: 0.9)
+    @State private var dragStart: CGPoint?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 14) {
+                Text("在照片上拖动，框住要识别的错题范围")
+                    .foregroundColor(.secondary).font(.subheadline)
+                if images.count > 1 {
+                    Picker("页", selection: $page) {
+                        ForEach(images.indices, id: \.self) { i in
+                            Text("第\(i + 1)页").tag(i)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: page) { _ in
+                        rect = CGRect(x: 0.05, y: 0.05,
+                                      width: 0.9, height: 0.9)
+                    }
+                }
+                if page < images.count {
+                    GeometryReader { geo in
+                        let img = images[page]
+                        let scale = min(geo.size.width / img.size.width,
+                                        geo.size.height / img.size.height)
+                        let w = img.size.width * scale
+                        let h = img.size.height * scale
+                        let ox = (geo.size.width - w) / 2
+                        let oy = (geo.size.height - h) / 2
+                        ZStack(alignment: .topLeading) {
+                            Image(uiImage: img)
+                                .resizable().scaledToFit()
+                                .frame(width: geo.size.width,
+                                       height: geo.size.height)
+                            Rectangle()
+                                .stroke(orange, lineWidth: 3)
+                                .background(Color.orange.opacity(0.15))
+                                .frame(width: rect.width * w,
+                                       height: rect.height * h)
+                                .offset(x: ox + rect.minX * w,
+                                        y: oy + rect.minY * h)
+                        }
+                        .gesture(DragGesture(minimumDistance: 5)
+                            .onChanged { v in
+                                let x = min(max((v.location.x - ox) / w, 0), 1)
+                                let y = min(max((v.location.y - oy) / h, 0), 1)
+                                if dragStart == nil {
+                                    dragStart = CGPoint(x: x, y: y)
+                                }
+                                if let st = dragStart {
+                                    rect = CGRect(
+                                        x: min(st.x, x), y: min(st.y, y),
+                                        width: abs(x - st.x),
+                                        height: abs(y - st.y))
+                                }
+                            }
+                            .onEnded { _ in dragStart = nil })
+                    }
+                }
+                HStack(spacing: 12) {
+                    Button("用整张照片") { dismiss() }
+                        .buttonStyle(.bordered).controlSize(.large)
+                    Button("确认范围") { applyCrop() }
+                        .buttonStyle(.borderedProminent).controlSize(.large)
+                        .disabled(rect.width < 0.05 || rect.height < 0.03)
+                }
+            }
+            .padding()
+            .navigationTitle("选择错题范围")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    private func applyCrop() {
+        guard page < images.count else { dismiss(); return }
+        let img = images[page]
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let normalized = UIGraphicsImageRenderer(
+            size: img.size, format: format).image { _ in
+            img.draw(in: CGRect(origin: .zero, size: img.size))
+        }
+        guard let cg = normalized.cgImage else { dismiss(); return }
+        let cropRect = CGRect(
+            x: rect.minX * img.size.width,
+            y: rect.minY * img.size.height,
+            width: rect.width * img.size.width,
+            height: rect.height * img.size.height)
+        if let cropped = cg.cropping(to: cropRect) {
+            images[page] = UIImage(cgImage: cropped)
+        }
+        dismiss()
+    }
+}
+
 struct CaptureView: View {
     @EnvironmentObject var state: AppState
     @AppStorage("apiProvider") var apiProvider = "auto"
@@ -1673,6 +1773,7 @@ struct CaptureView: View {
     @State private var startedAt: Date?
     @State private var workTask: Task<Void, Never>?
     @State private var showBoxSelect = false
+    @State private var showCropRange = false
 
     var body: some View {
         ScrollView {
@@ -1702,6 +1803,14 @@ struct CaptureView: View {
 
                 if !images.isEmpty {
                     PageStrip(images: $images)
+                    Button {
+                        showCropRange = true
+                    } label: {
+                        Label("选择错题范围", systemImage: "crop")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered).controlSize(.large)
+                    .disabled(busy)
                     Button {
                         showBoxSelect = true
                     } label: {
@@ -1766,6 +1875,9 @@ struct CaptureView: View {
         }
         .sheet(isPresented: $showAlbum) {
             MultiImagePicker(images: $images)
+        }
+        .sheet(isPresented: $showCropRange) {
+            CropRangeView(images: $images)
         }
         .sheet(isPresented: $showBoxSelect) {
             BoxSelectView(images: images, provider: apiProvider) { count in
