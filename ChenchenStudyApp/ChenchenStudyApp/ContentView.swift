@@ -2005,6 +2005,7 @@ struct BoxSelectView: View {
     @State private var boxOverrides: [String: [Double]] = [:]
     @State private var activeIdx: Int? = nil
     @State private var moveOrigin: [Double]? = nil
+    @State private var boxStartedAt = Date()
 
     private func key(_ page: Int, _ idx: Int) -> String { "\(page)-\(idx)" }
     private var selectedCount: Int { selected.count }
@@ -2024,7 +2025,18 @@ struct BoxSelectView: View {
                 }
                 if busy && pages.isEmpty {
                     Spacer()
-                    ProgressView("正在自动框题…")
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        VStack(spacing: 10) {
+                            ProgressView(
+                                value: min(0.95,
+                                    Date().timeIntervalSince(
+                                        boxStartedAt) / 20))
+                                .frame(width: 220)
+                            Text(elapsedText("正在自动框题",
+                                             boxStartedAt))
+                                .foregroundColor(.secondary)
+                        }
+                    }
                     Spacer()
                 } else if !pages.isEmpty {
                     pageImage
