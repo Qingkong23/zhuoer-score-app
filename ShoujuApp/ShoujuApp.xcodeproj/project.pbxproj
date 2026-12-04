@@ -17,6 +17,7 @@
 		AA1000000000000000000010 /* ShoujuAppApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShoujuAppApp.swift; sourceTree = "<group>"; };
 		AA1000000000000000000011 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		AA1000000000000000000012 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		AA1000000000000000000013 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -44,6 +45,7 @@
 				AA1000000000000000000010 /* ShoujuAppApp.swift */,
 				AA1000000000000000000011 /* ContentView.swift */,
 				AA1000000000000000000012 /* Assets.xcassets */,
+				AA1000000000000000000013 /* Info.plist */,
 			);
 			path = ShoujuApp;
 			sourceTree = "<group>";
@@ -184,10 +186,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "卓尔收据";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "用于选择收据 Logo 图片";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_BackgroundColor = LaunchBackground;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_ImageName = LaunchLogo;
-				INFOPLIST_KEY_UILaunchScreen_ImageRespectsSafeAreaInsets = YES;
+				INFOPLIST_FILE = ShoujuApp/Info.plist;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				"INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad" = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -215,10 +214,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "卓尔收据";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "用于选择收据 Logo 图片";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_BackgroundColor = LaunchBackground;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_ImageName = LaunchLogo;
-				INFOPLIST_KEY_UILaunchScreen_ImageRespectsSafeAreaInsets = YES;
+				INFOPLIST_FILE = ShoujuApp/Info.plist;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				"INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad" = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
