@@ -527,8 +527,7 @@ struct IssueView: View {
     @State private var year: Int = 2026
     @State private var month: Int = 12
     @State private var lines: [LineItem] = []
-    @State private var showPreview = false
-    @State private var receiptNo = ""
+    @State private var previewNo: String? = nil
     @State private var saved = false
 
     var total: Double { lines.reduce(0) { $0 + (Double($1.amount) ?? 0) } }
@@ -628,22 +627,24 @@ struct IssueView: View {
                 HStack { Text("合计"); Spacer()
                     Text("¥\(money(total))").font(.headline).foregroundColor(.red) }
                 Button("生成收据预览") {
-                    receiptNo = store.nextReceiptNo(grade: grade)
                     saved = false
-                    showPreview = true
+                    previewNo = store.nextReceiptNo(grade: grade)
                 }
                 .disabled(lines.isEmpty)
             }
         }
         .navigationTitle(student.name)
         .onAppear { if lines.isEmpty && grade.isEmpty { setup() } }
-        .sheet(isPresented: $showPreview) {
+        .sheet(item: Binding(get: { previewNo.map { PreviewItem(no: $0) } },
+                             set: { previewNo = $0?.no })) { item in
             PreviewView(store: store, studentName: student.name, grade: grade,
-                        lines: lines, total: total, receiptNo: receiptNo,
+                        lines: lines, total: total, receiptNo: item.no,
                         year: year, month: month, saved: $saved)
         }
     }
 }
+
+struct PreviewItem: Identifiable { let no: String; var id: String { no } }
 
 // MARK: - 预览与分享
 
@@ -689,18 +690,28 @@ struct ReceiptCard: View {
 
     func cell(_ text: String, _ w: CGFloat, size: CGFloat = 16, bold: Bool = false,
               color: Color = .black, align: Alignment = .center,
-              bg: Color = .white, padLeft: CGFloat = 5) -> some View {
+              bg: Color = .white, padLeft: CGFloat = 5, height: CGFloat = 44) -> some View {
         Text(text)
             .font(.system(size: size, weight: bold ? .bold : .regular))
             .foregroundColor(color)
+            .lineSpacing(6)
             .multilineTextAlignment(align == .leading ? .leading : .center)
-            .frame(width: w, alignment: align)
-            .padding(.vertical, 10)
-            .padding(.leading, align == .leading ? padLeft : 5)
-            .padding(.trailing, 5)
-            .frame(minHeight: 44)
+            .frame(width: w - (align == .leading ? padLeft : 5) - 5, alignment: align)
+            .frame(width: w, height: height, alignment: align)
             .background(bg)
             .overlay(Rectangle().stroke(Color.black, lineWidth: 1))
+    }
+
+    // 数据行高：按备注/项目换行估算，保证同行各格等高、边框对齐
+    func rowHeight(_ l: LineItem) -> CGFloat {
+        func lines(_ t: String, _ perLine: Int) -> Int {
+            t.components(separatedBy: "\n").reduce(0) {
+                $0 + max(1, Int(ceil(Double($1.count) / Double(perLine))))
+            }
+        }
+        let n = max(lines(l.remark.replacingOccurrences(of: "<br>", with: "\n"), 17),
+                    lines(l.item, 9))
+        return max(44, CGFloat(n) * 22 + 20)
     }
 
     var body: some View {
@@ -759,15 +770,16 @@ struct ReceiptCard: View {
                     }
                     ForEach(Array(lines.enumerated()), id: \.element.id) { i, l in
                         HStack(spacing: 0) {
-                            cell(String(format: "%02d", i + 1), colW[0])
-                            cell(l.item, colW[1])
-                            cell(l.price, colW[2])
-                            cell(l.count, colW[3])
+                            cell(String(format: "%02d", i + 1), colW[0], height: rowHeight(l))
+                            cell(l.item, colW[1], height: rowHeight(l))
+                            cell(l.price, colW[2], height: rowHeight(l))
+                            cell(l.count, colW[3], height: rowHeight(l))
                             cell("¥\(money(Double(l.amount) ?? 0))", colW[4], bold: true,
-                                 color: Color(red: 0, green: 0x50/255, blue: 0xb3/255))
+                                 color: Color(red: 0, green: 0x50/255, blue: 0xb3/255),
+                                 height: rowHeight(l))
                             cell(l.remark.replacingOccurrences(of: "<br>", with: "\n"), colW[5],
                                  size: 15, color: Color(red: 0x22/255, green: 0x22/255, blue: 0x22/255),
-                                 align: .leading, padLeft: 10)
+                                 align: .leading, padLeft: 10, height: rowHeight(l))
                         }
                     }
                 }
@@ -776,9 +788,10 @@ struct ReceiptCard: View {
                 HStack(spacing: 0) {
                     (Text("合计人民币（大写）：") + Text(upperCurrency(total)).bold())
                         .font(.system(size: 16))
-                        .frame(width: 840 * 0.55, alignment: .leading)
-                        .padding(10)
-                        .frame(maxHeight: .infinity, alignment: .topLeading)
+                        .frame(width: 840 * 0.55 - 20, alignment: .leading)
+                        .frame(width: 840 * 0.55, height: 76, alignment: .topLeading)
+                        .padding(.top, 10).padding(.leading, 10)
+                        .frame(width: 840 * 0.55, height: 76, alignment: .topLeading)
                         .overlay(Rectangle().stroke(Color.black, lineWidth: 1))
                     HStack(spacing: 0) {
                         Text("小写：").font(.system(size: 16))
@@ -786,19 +799,23 @@ struct ReceiptCard: View {
                             .font(.system(size: 22, weight: .bold))
                             .foregroundColor(Color(red: 0xd9/255, green: 0x53/255, blue: 0x4f/255))
                     }
-                    .frame(width: 840 * 0.20, alignment: .trailing)
-                    .padding(10)
-                    .frame(maxHeight: .infinity, alignment: .top)
+                    .frame(width: 840 * 0.20 - 20, alignment: .trailing)
+                    .frame(width: 840 * 0.20, height: 76, alignment: .topTrailing)
+                    .padding(.top, 10).padding(.trailing, 10)
+                    .frame(width: 840 * 0.20, height: 76, alignment: .topTrailing)
                     .overlay(Rectangle().stroke(Color.black, lineWidth: 1))
                     Text("收款方式：\n\(payMethod == "微信" ? "☑" : "□")微信 \(payMethod == "支付宝" ? "☑" : "□")支付宝\n\(payMethod == "现金" ? "☑" : "□")现金 \(payMethod == "转账" ? "☑" : "□")转账")
                         .font(.system(size: 13))
-                        .frame(width: 840 * 0.25, alignment: .leading)
-                        .padding(10)
-                        .frame(maxHeight: .infinity, alignment: .topLeading)
+                        .lineSpacing(5)
+                        .frame(width: 840 * 0.25 - 20, alignment: .leading)
+                        .frame(width: 840 * 0.25, height: 76, alignment: .topLeading)
+                        .padding(.top, 10).padding(.leading, 10)
+                        .frame(width: 840 * 0.25, height: 76, alignment: .topLeading)
                         .overlay(Rectangle().stroke(Color.black, lineWidth: 1))
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                .overlay(Rectangle().stroke(Color.black, lineWidth: 2))
+                .overlay(alignment: .leading) { Rectangle().fill(Color.black).frame(width: 2) }
+                .overlay(alignment: .trailing) { Rectangle().fill(Color.black).frame(width: 2) }
+                .overlay(alignment: .bottom) { Rectangle().fill(Color.black).frame(height: 2) }
                 // footer
                 HStack {
                     Text("收款人：\(payee)")
@@ -818,8 +835,8 @@ struct ReceiptCard: View {
             .frame(width: 920, alignment: .leading)
             .background(Color.white)
             .foregroundColor(.black)
-            // watermark
-            GeometryReader { g in
+            // watermark (overlay on the card, does not affect layout size)
+            Color.clear.overlay {
                 Text(watermark)
                     .font(.system(size: 70, weight: .bold))
                     .tracking(10)
@@ -830,7 +847,7 @@ struct ReceiptCard: View {
                         Color(red: 220/255, green: 50/255, blue: 50/255).opacity(0.06),
                         lineWidth: 8))
                     .rotationEffect(.degrees(-25))
-                    .position(x: g.size.width / 2, y: g.size.height * 0.6)
+                    .offset(y: 60)
             }
             .allowsHitTesting(false)
             // seal / stamp
@@ -857,8 +874,7 @@ struct ReceiptCard: View {
         }
         .frame(width: 920)
         .background(Color.white)
-        .overlay(Rectangle().strokeBorder(Color.black, lineWidth: 2))
-        .clipped()
+        .overlay(Rectangle().strokeBorder(Color.black, lineWidth: 2).padding(3))
     }
 }
 
