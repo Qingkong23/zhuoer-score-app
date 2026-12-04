@@ -443,8 +443,10 @@ struct QuickView: View {
             .onChange(of: reopen?.0.id) { _ in
                 if let r = reopen { selected = r.0; presetLines = r.1 }
             }
-            .navigationDestination(item: $selected) { stu in
-                IssueView(store: store, student: stu, preset: presetLines)
+            .sheet(item: $selected) { stu in
+                NavigationStack {
+                    IssueView(store: store, student: stu, preset: presetLines)
+                }
             }
         }
     }
