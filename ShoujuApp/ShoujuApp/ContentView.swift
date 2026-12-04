@@ -2,7 +2,7 @@ import SwiftUI
 import WebKit
 import UIKit
 
-// 卓尔收据 App v1.2：收据版式与网页版一致；原生快速开票（临时开/改错），网页版保留在第三个标签。
+// 卓尔收据 App v1.3：收据版式与网页版一致（含外边框），分享为图片；原生快速开票（临时开/改错），网页版保留在第三个标签。
 // 数据与网页版共用 https://shouju.zhuoerx.cn 服务器（档案/价目表/开票历史）。
 
 let BASE = "https://shouju.zhuoerx.cn"
@@ -392,7 +392,15 @@ struct ContentView: View {
     var body: some View {
         Group {
             if store.loggedIn == nil {
-                ProgressView("加载中…")
+                ZStack {
+                    Color.white.ignoresSafeArea()
+                    VStack(spacing: 16) {
+                        Image("LaunchLogo").resizable().scaledToFit()
+                            .frame(width: 160, height: 160)
+                        Text("卓尔收据").font(.title2.bold()).foregroundColor(.black)
+                        ProgressView("加载中…").foregroundColor(.gray)
+                    }
+                }
             } else if store.loggedIn == false {
                 LoginView(store: store)
             } else {
@@ -421,6 +429,15 @@ struct LoginView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    HStack {
+                        Spacer()
+                        Image("LaunchLogo").resizable().scaledToFit()
+                            .frame(width: 110, height: 110)
+                        Spacer()
+                    }
+                    .listRowBackground(Color.white)
+                }
                 Section("卓尔收据登录（与网页版同一账号）") {
                     TextField("用户名", text: $username)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -630,8 +647,8 @@ struct IssueView: View {
 
 // MARK: - 预览与分享
 
-// 与网页版 buildHTML + .receipt-box CSS 完全一致：920 宽、40 内边距、黑框表格、
-// 水印章、防伪码、收款方式勾选框。预览时整体缩放，PDF 按原尺寸渲染。
+// 与网页版 buildHTML + .receipt-box CSS 完全一致：920 宽、40 内边距、外边框、黑框表格、
+// 水印章、防伪码、收款方式勾选框。预览时整体缩放，分享按原尺寸渲染为图片。
 struct ReceiptCard: View {
     let tool: String
     let org: String
@@ -840,6 +857,7 @@ struct ReceiptCard: View {
         }
         .frame(width: 920)
         .background(Color.white)
+        .overlay(Rectangle().strokeBorder(Color.black, lineWidth: 2))
         .clipped()
     }
 }
@@ -874,21 +892,12 @@ struct PreviewView: View {
                     logoData: store.logoData, sealData: store.sealData)
     }
 
-    func makePDF() -> URL? {
+    func makeImage() -> URL? {
         let renderer = ImageRenderer(content: card)
         renderer.scale = 3
-        guard let img = renderer.uiImage else { return nil }
-        let page = CGRect(x: 0, y: 0, width: 595, height: 842)
-        let data = UIGraphicsPDFRenderer(bounds: page).pdfData { ctx in
-            ctx.beginPage()
-            let m: CGFloat = 28.35 // 网页版 10mm 边距
-            var w = page.width - m * 2
-            var h = w * img.size.height / img.size.width
-            if h > page.height - m * 2 { h = page.height - m * 2; w = img.size.width * h / img.size.height }
-            img.draw(in: CGRect(x: (page.width - w) / 2, y: m, width: w, height: h))
-        }
+        guard let img = renderer.uiImage, let data = img.pngData() else { return nil }
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(studentName)-收据-\(receiptNo).pdf")
+            .appendingPathComponent("\(studentName)-收据-\(receiptNo).png")
         do { try data.write(to: url); return url } catch { return nil }
     }
 
@@ -916,17 +925,16 @@ struct PreviewView: View {
                         })
                         .scaleEffect(scale, anchor: .topLeading)
                         .frame(width: g.size.width - 32, height: cardHeight * scale, alignment: .topLeading)
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.gray.opacity(0.3)))
                         .padding(.horizontal, 16)
                 }
                 .frame(height: cardHeight * (UIScreen.main.bounds.width - 32) / 920)
                 .onPreferenceChange(CardHeightKey.self) { if $0 > 0 { cardHeight = $0 } }
                 if !msg.isEmpty { Text(msg).foregroundColor(.green) }
                 VStack(spacing: 12) {
-                    Button("保存并分享 PDF") {
+                    Button("保存并分享图片") {
                         Task {
                             await save()
-                            shareURL = makePDF()
+                            shareURL = makeImage()
                         }
                     }
                     .buttonStyle(.borderedProminent)
