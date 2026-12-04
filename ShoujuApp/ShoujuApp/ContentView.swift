@@ -2,7 +2,7 @@ import SwiftUI
 import WebKit
 import UIKit
 
-// 卓尔收据 App v1.1：原生快速开票（临时开/改错），网页版保留在第三个标签。
+// 卓尔收据 App v1.2：收据版式与网页版一致；原生快速开票（临时开/改错），网页版保留在第三个标签。
 // 数据与网页版共用 https://shouju.zhuoerx.cn 服务器（档案/价目表/开票历史）。
 
 let BASE = "https://shouju.zhuoerx.cn"
@@ -224,6 +224,17 @@ func remarkRender(tpl: String, year: Int, month: Int, student: String, item: Str
     return out
 }
 
+// 与网页版 generateSecurityCode 完全一致（午托网页版也用 FD 后缀）
+func securityCode(id: String, total: Double, name: String, grade: String) -> String {
+    var h: UInt32 = 0x811c9dc5
+    let str = [id, String(format: "%.2f", total), name, grade, "FD"].joined(separator: "|")
+    for u in str.utf16 {
+        h ^= UInt32(u)
+        h = h &* 0x01000193
+    }
+    return String(format: "FP-%08X", h)
+}
+
 // MARK: - 数据层
 
 @MainActor
@@ -238,6 +249,10 @@ final class Store: ObservableObject {
     @Published var payee = ""
     @Published var phone = ""
     @Published var payMethod = "微信"
+    @Published var logoData: Data? = nil
+    @Published var sealData: Data? = nil
+    @Published var startNo = 1
+    @Published var idRule = "gradePrefix"
     @Published var loading = false
     @Published var errorMsg = ""
 
@@ -293,9 +308,13 @@ final class Store: ObservableObject {
             }
             remarkTemplate = (state["\(prefix)_remark_template"] as? String) ?? "{起}-{止}"
             org = (state["\(prefix)_org"] as? String) ?? ""
-            payee = (state["\(prefix)_payee"] as? String) ?? ""
-            phone = (state["\(prefix)_phone"] as? String) ?? ""
+            payee = (state["\(prefix)_payee"] as? String) ?? "周老师"
+            phone = (state["\(prefix)_phone"] as? String) ?? "138-XXXX-XXXX"
             payMethod = (state["\(prefix)_payMethod"] as? String) ?? "微信"
+            logoData = Self.decodeDataURL(state["\(prefix)_logo"] as? String)
+            sealData = Self.decodeDataURL(state["\(prefix)_seal"] as? String)
+            startNo = Int((state["\(prefix)_startNo"] as? String) ?? "") ?? 1
+            idRule = (state["\(prefix)_idRule"] as? String) ?? "gradePrefix"
         }
         let (_, hdata) = await get("/api/history/\(tool)?limit=2000")
         if let obj = try? JSONSerialization.jsonObject(with: hdata) as? [String: Any],
@@ -320,6 +339,37 @@ final class Store: ObservableObject {
         return map.values
             .filter { (!$0.grade.isEmpty && $0.grade != "未分类") || !classified.contains($0.name) }
             .sorted { (gradeNum($0.grade) ?? 99, $0.name) < (gradeNum($1.grade) ?? 99, $1.name) }
+    }
+
+    static func decodeDataURL(_ s: String?) -> Data? {
+        guard let s = s, let comma = s.firstIndex(of: ",") else { return nil }
+        return Data(base64Encoded: String(s[s.index(after: comma)...]))
+    }
+
+    // 与网页版 generateIds 相同编号规则；单张开票时跳过历史里已用编号
+    func nextReceiptNo(grade: String) -> String {
+        func prefixOf(_ g: String) -> String {
+            let cn: [Character: String] = ["一":"1","二":"2","三":"3","四":"4","五":"5",
+                                           "六":"6","七":"7","八":"8","九":"9","十":"10"]
+            if let m = g.range(of: "[0-9]+", options: .regularExpression) { return String(g[m]) }
+            for ch in g { if let v = cn[ch] { return v } }
+            if let m = g.range(of: "[A-Za-z]", options: .regularExpression) {
+                return String(g[m]).uppercased()
+            }
+            return "A"
+        }
+        let used = Set(history.compactMap { $0.receipt_no })
+        var n = max(startNo, 1)
+        while true {
+            let id: String
+            if idRule == "global" || idRule == "grade" {
+                id = String(format: "%04d", n)
+            } else {
+                id = prefixOf(grade) + String(format: "%03d", n)
+            }
+            if !used.contains(id) { return id }
+            n += 1
+        }
     }
 
     func saveHistory(rows: [[String: Any]]) async {
@@ -561,8 +611,7 @@ struct IssueView: View {
                 HStack { Text("合计"); Spacer()
                     Text("¥\(money(total))").font(.headline).foregroundColor(.red) }
                 Button("生成收据预览") {
-                    let f = DateFormatter(); f.dateFormat = "yyyyMMddHHmmss"
-                    receiptNo = "APP" + f.string(from: Date())
+                    receiptNo = store.nextReceiptNo(grade: grade)
                     saved = false
                     showPreview = true
                 }
@@ -581,6 +630,8 @@ struct IssueView: View {
 
 // MARK: - 预览与分享
 
+// 与网页版 buildHTML + .receipt-box CSS 完全一致：920 宽、40 内边距、黑框表格、
+// 水印章、防伪码、收款方式勾选框。预览时整体缩放，PDF 按原尺寸渲染。
 struct ReceiptCard: View {
     let tool: String
     let org: String
@@ -593,56 +644,203 @@ struct ReceiptCard: View {
     let payee: String
     let phone: String
     let payMethod: String
+    let logoData: Data?
+    let sealData: Data?
+
+    var isRefund: Bool { total < 0 }
+    var title: String {
+        if tool == "wutuo" { return isRefund ? "托管退费专用单" : "托管收款收据" }
+        return isRefund ? "辅导班退费专用单" : "辅导班收款收据"
+    }
+    var watermark: String {
+        if isRefund { return "退费凭证" }
+        return tool == "wutuo" ? "托管财务章" : "财务专用章"
+    }
+    var sec: String { securityCode(id: receiptNo, total: total, name: name, grade: grade) }
+    var stampText: String? {
+        // 网页版 isUnpaidStu：合计为 0 且有单价非 0 的项目 -> 未结清
+        if total == 0 && lines.contains(where: { (Double($0.price) ?? 0) != 0 }) { return "未结清" }
+        return nil
+    }
+    var logoImage: UIImage? {
+        if let d = logoData, let img = UIImage(data: d) { return img }
+        return UIImage(named: "ReceiptLogo")
+    }
+
+    // 表格列宽（网页版百分比 × 内容宽 840）
+    let colW: [CGFloat] = [67.2, 168, 100.8, 100.8, 126, 277.2]
+
+    func cell(_ text: String, _ w: CGFloat, size: CGFloat = 16, bold: Bool = false,
+              color: Color = .black, align: Alignment = .center,
+              bg: Color = .white, padLeft: CGFloat = 5) -> some View {
+        Text(text)
+            .font(.system(size: size, weight: bold ? .bold : .regular))
+            .foregroundColor(color)
+            .multilineTextAlignment(align == .leading ? .leading : .center)
+            .frame(width: w, alignment: align)
+            .padding(.vertical, 10)
+            .padding(.leading, align == .leading ? padLeft : 5)
+            .padding(.trailing, 5)
+            .frame(minHeight: 44)
+            .background(bg)
+            .overlay(Rectangle().stroke(Color.black, lineWidth: 1))
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !org.isEmpty { Text(org).font(.title3).bold() }
-            HStack {
-                Text(tool == "wutuo" ? "托管收款收据" : "辅导班收款收据")
-                    .font(.title2).bold()
-                Spacer()
-                Text("No：\(receiptNo)").font(.caption).foregroundColor(.secondary)
-            }
-            HStack {
-                Text("学生姓名：\(name)").bold()
-                Spacer(); Text("年级：\(grade)")
-                Spacer(); Text("日期：\(dateStr)")
-            }.font(.subheadline)
-            Divider()
-            ForEach(Array(lines.enumerated()), id: \.element.id) { i, l in
-                HStack(alignment: .top) {
-                    Text(String(format: "%02d", i + 1)).frame(width: 28, alignment: .leading)
-                    VStack(alignment: .leading) {
-                        Text(l.item)
-                        if !l.remark.isEmpty {
-                            Text(l.remark).font(.caption).foregroundColor(.secondary)
+        ZStack(alignment: .topLeading) {
+            VStack(alignment: .leading, spacing: 0) {
+                // org-header
+                HStack(spacing: 10) {
+                    if let img = logoImage {
+                        Image(uiImage: img).resizable().scaledToFit()
+                            .frame(height: 36).frame(maxWidth: 180, alignment: .leading)
+                    }
+                    Text(org).font(.system(size: 16, weight: .bold))
+                        .foregroundColor(Color(red: 0.2, green: 0.2, blue: 0.2))
+                }
+                .frame(height: 36)
+                .padding(.bottom, 5)
+                // header-container
+                ZStack(alignment: .bottomTrailing) {
+                    Text(title)
+                        .font(.system(size: 28))
+                        .tracking(4)
+                        .foregroundColor(Color(red: 0x1a/255, green: 0x3c/255, blue: 0x6c/255))
+                        .frame(maxWidth: .infinity, alignment: .center)
+                    HStack(spacing: 5) {
+                        Text("No：\(receiptNo)")
+                            .font(.system(size: 16))
+                            .foregroundColor(Color(red: 0xd9/255, green: 0x53/255, blue: 0x4f/255))
+                        Text("[\(sec)]")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundColor(Color(red: 0.6, green: 0.6, blue: 0.6))
+                    }
+                    .padding(.bottom, 5)
+                }
+                .padding(.bottom, 20)
+                // header-info
+                HStack(spacing: 0) {
+                    (Text("学生姓名：") + Text(name).bold())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(tool == "wutuo" ? "分类：\(grade)" : "年级：\(grade)")
+                    Text("日期：\(dateStr)")
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.trailing, 15)
+                }
+                .font(.system(size: 17))
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
+                // table
+                VStack(spacing: 0) {
+                    HStack(spacing: 0) {
+                        cell("序号", colW[0], bold: true, bg: Color(red: 0xf8/255, green: 0xf9/255, blue: 0xfa/255))
+                        cell(tool == "wutuo" ? "托管项目" : "辅导项目", colW[1], bold: true, bg: Color(red: 0xf8/255, green: 0xf9/255, blue: 0xfa/255))
+                        cell("单价", colW[2], bold: true, bg: Color(red: 0xf8/255, green: 0xf9/255, blue: 0xfa/255))
+                        cell(tool == "wutuo" ? "数量/周期" : "数量/课时", colW[3], bold: true, bg: Color(red: 0xf8/255, green: 0xf9/255, blue: 0xfa/255))
+                        cell("金额(元)", colW[4], bold: true, bg: Color(red: 0xf8/255, green: 0xf9/255, blue: 0xfa/255))
+                        cell(tool == "wutuo" ? "备注(接送/请假)" : "备注(上课时间/折扣)", colW[5], bold: true, bg: Color(red: 0xf8/255, green: 0xf9/255, blue: 0xfa/255))
+                    }
+                    ForEach(Array(lines.enumerated()), id: \.element.id) { i, l in
+                        HStack(spacing: 0) {
+                            cell(String(format: "%02d", i + 1), colW[0])
+                            cell(l.item, colW[1])
+                            cell(l.price, colW[2])
+                            cell(l.count, colW[3])
+                            cell("¥\(money(Double(l.amount) ?? 0))", colW[4], bold: true,
+                                 color: Color(red: 0, green: 0x50/255, blue: 0xb3/255))
+                            cell(l.remark.replacingOccurrences(of: "<br>", with: "\n"), colW[5],
+                                 size: 15, color: Color(red: 0x22/255, green: 0x22/255, blue: 0x22/255),
+                                 align: .leading, padLeft: 10)
                         }
                     }
+                }
+                .overlay(Rectangle().stroke(Color.black, lineWidth: 2))
+                // amount-section
+                HStack(spacing: 0) {
+                    (Text("合计人民币（大写）：") + Text(upperCurrency(total)).bold())
+                        .font(.system(size: 16))
+                        .frame(width: 840 * 0.55, alignment: .leading)
+                        .padding(10)
+                        .frame(maxHeight: .infinity, alignment: .topLeading)
+                        .overlay(Rectangle().stroke(Color.black, lineWidth: 1))
+                    HStack(spacing: 0) {
+                        Text("小写：").font(.system(size: 16))
+                        Text("¥\(money(total))")
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundColor(Color(red: 0xd9/255, green: 0x53/255, blue: 0x4f/255))
+                    }
+                    .frame(width: 840 * 0.20, alignment: .trailing)
+                    .padding(10)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .overlay(Rectangle().stroke(Color.black, lineWidth: 1))
+                    Text("收款方式：\n\(payMethod == "微信" ? "☑" : "□")微信 \(payMethod == "支付宝" ? "☑" : "□")支付宝\n\(payMethod == "现金" ? "☑" : "□")现金 \(payMethod == "转账" ? "☑" : "□")转账")
+                        .font(.system(size: 13))
+                        .frame(width: 840 * 0.25, alignment: .leading)
+                        .padding(10)
+                        .frame(maxHeight: .infinity, alignment: .topLeading)
+                        .overlay(Rectangle().stroke(Color.black, lineWidth: 1))
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .overlay(Rectangle().stroke(Color.black, lineWidth: 2))
+                // footer
+                HStack {
+                    Text("收款人：\(payee)")
                     Spacer()
-                    Text(l.price).frame(width: 60, alignment: .trailing)
-                    Text(l.count).frame(width: 55, alignment: .trailing)
-                    Text("¥\(money(Double(l.amount) ?? 0))")
-                        .frame(width: 85, alignment: .trailing).bold()
-                }.font(.subheadline)
+                    Text("联系电话：\(phone)")
+                }
+                .font(.system(size: 16))
+                .padding(.top, 15)
+                Text(tool == "wutuo"
+                     ? "* 本收据为托管交费/退费凭证，请妥善保管。防伪码：\(sec)"
+                     : "* 本单据为交费/退费凭证，请妥善保管。防伪码：\(sec)")
+                    .font(.system(size: 12))
+                    .foregroundColor(Color(red: 0x66/255, green: 0x66/255, blue: 0x66/255))
+                    .padding(.top, 15)
             }
-            Divider()
-            Text("合计人民币（大写）：\(upperCurrency(total))").font(.subheadline)
-            HStack {
-                Text("小写：¥\(money(total))").font(.headline).foregroundColor(.red)
-                Spacer()
-                Text("收款方式：\(payMethod)").font(.subheadline)
+            .padding(40)
+            .frame(width: 920, alignment: .leading)
+            .background(Color.white)
+            .foregroundColor(.black)
+            // watermark
+            GeometryReader { g in
+                Text(watermark)
+                    .font(.system(size: 70, weight: .bold))
+                    .tracking(10)
+                    .foregroundColor(Color(red: 220/255, green: 50/255, blue: 50/255).opacity(0.06))
+                    .frame(width: 360)
+                    .padding(30)
+                    .overlay(Ellipse().stroke(
+                        Color(red: 220/255, green: 50/255, blue: 50/255).opacity(0.06),
+                        lineWidth: 8))
+                    .rotationEffect(.degrees(-25))
+                    .position(x: g.size.width / 2, y: g.size.height * 0.6)
             }
-            HStack {
-                Text("收款人：\(payee)")
-                Spacer()
-                Text("联系电话：\(phone)")
-            }.font(.subheadline).foregroundColor(.secondary)
-            Text("* 本单据为交费凭证，请妥善保管。")
-                .font(.caption).foregroundColor(.secondary)
+            .allowsHitTesting(false)
+            // seal / stamp
+            if let d = sealData, let img = UIImage(data: d) {
+                Image(uiImage: img).resizable().scaledToFit()
+                    .frame(width: 110, height: 110)
+                    .opacity(0.9)
+                    .rotationEffect(.degrees(8))
+                    .offset(x: 920 - 36 - 110, y: 50)
+            }
+            if let stamp = stampText {
+                Text(stamp)
+                    .font(.system(size: 24, weight: .bold))
+                    .tracking(4)
+                    .foregroundColor(Color(red: 0xcf/255, green: 0x13/255, blue: 0x22/255))
+                    .padding(.vertical, 8).padding(.horizontal, 15)
+                    .background(Color.white.opacity(0.8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(
+                        Color(red: 0xcf/255, green: 0x13/255, blue: 0x22/255), lineWidth: 4))
+                    .opacity(0.85)
+                    .rotationEffect(.degrees(15))
+                    .offset(x: 920 - 40 - 150, y: sealData == nil ? 60 : 168)
+            }
         }
-        .padding(20)
+        .frame(width: 920)
         .background(Color.white)
-        .foregroundColor(.black)
+        .clipped()
     }
 }
 
@@ -658,29 +856,36 @@ struct PreviewView: View {
     @Binding var saved: Bool
     @State private var shareURL: URL? = nil
     @State private var msg = ""
+    @State private var cardHeight: CGFloat = 460
     @Environment(\.dismiss) var dismiss
 
     var dateStr: String {
-        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: Date())
+        // 与网页版一致：2026-12-4（月日不补零）
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let c = cal.dateComponents([.year, .month, .day], from: Date())
+        return "\(c.year ?? 2026)-\(c.month ?? 1)-\(c.day ?? 1)"
     }
 
     var card: ReceiptCard {
         ReceiptCard(tool: store.tool, org: store.org, name: studentName, grade: grade,
                     lines: lines, total: total, receiptNo: receiptNo, dateStr: dateStr,
-                    payee: store.payee, phone: store.phone, payMethod: store.payMethod)
+                    payee: store.payee, phone: store.phone, payMethod: store.payMethod,
+                    logoData: store.logoData, sealData: store.sealData)
     }
 
     func makePDF() -> URL? {
-        let renderer = ImageRenderer(content: card.frame(width: 760))
-        renderer.scale = 2
+        let renderer = ImageRenderer(content: card)
+        renderer.scale = 3
         guard let img = renderer.uiImage else { return nil }
         let page = CGRect(x: 0, y: 0, width: 595, height: 842)
         let data = UIGraphicsPDFRenderer(bounds: page).pdfData { ctx in
             ctx.beginPage()
-            let w = page.width - 72
-            let h = w * img.size.height / img.size.width
-            img.draw(in: CGRect(x: 36, y: 36, width: w, height: h))
+            let m: CGFloat = 28.35 // 网页版 10mm 边距
+            var w = page.width - m * 2
+            var h = w * img.size.height / img.size.width
+            if h > page.height - m * 2 { h = page.height - m * 2; w = img.size.width * h / img.size.height }
+            img.draw(in: CGRect(x: (page.width - w) / 2, y: m, width: w, height: h))
         }
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(studentName)-收据-\(receiptNo).pdf")
@@ -703,9 +908,19 @@ struct PreviewView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                card
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.gray.opacity(0.3)))
-                    .padding()
+                GeometryReader { g in
+                    let scale = (g.size.width - 32) / 920
+                    card
+                        .background(GeometryReader { cg in
+                            Color.clear.preference(key: CardHeightKey.self, value: cg.size.height)
+                        })
+                        .scaleEffect(scale, anchor: .topLeading)
+                        .frame(width: g.size.width - 32, height: cardHeight * scale, alignment: .topLeading)
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.gray.opacity(0.3)))
+                        .padding(.horizontal, 16)
+                }
+                .frame(height: cardHeight * (UIScreen.main.bounds.width - 32) / 920)
+                .onPreferenceChange(CardHeightKey.self) { if $0 > 0 { cardHeight = $0 } }
                 if !msg.isEmpty { Text(msg).foregroundColor(.green) }
                 VStack(spacing: 12) {
                     Button("保存并分享 PDF") {
@@ -727,6 +942,11 @@ struct PreviewView: View {
             .sheet(item: $shareURL) { url in ShareSheet(items: [url]) }
         }
     }
+}
+
+struct CardHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 extension URL: Identifiable { public var id: String { absoluteString } }
