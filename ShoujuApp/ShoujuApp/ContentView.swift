@@ -98,6 +98,7 @@ func gradeNum(_ g: String) -> Int? {
 
 func priceFor(_ e: PriceEntry, grade: String) -> String {
     if let gn = gradeNum(grade), let spec = e.gradePrices {
+        var segs: [(Int, Int, String)] = []
         for seg in spec.split(whereSeparator: { ",，;；".contains($0) }) {
             let parts = seg.split(whereSeparator: { ":：=".contains($0) })
             guard parts.count == 2 else { continue }
@@ -105,8 +106,12 @@ func priceFor(_ e: PriceEntry, grade: String) -> String {
                 .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
             guard let lo = range.first else { continue }
             let hi = range.count > 1 ? range[1] : lo
-            if gn >= lo && gn <= hi { return String(parts[1]).trimmingCharacters(in: .whitespaces) }
+            segs.append((lo, hi, String(parts[1]).trimmingCharacters(in: .whitespaces)))
         }
+        segs.sort { $0.0 < $1.0 }
+        if let hit = segs.first(where: { gn >= $0.0 && gn <= $0.1 }) { return hit.2 }
+        if let first = segs.first, gn < first.0 { return first.2 }
+        if let lower = segs.last(where: { $0.1 < gn }) { return lower.2 }
     }
     return e.price.value
 }
