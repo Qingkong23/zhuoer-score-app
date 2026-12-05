@@ -551,7 +551,8 @@ struct IssueView: View {
         year = cal.component(.year, from: now)
         month = cal.component(.month, from: now)
         if let preset = preset, !preset.isEmpty {
-            lines = preset.map { makeLine(item: $0.item, price: $0.price, count: $0.count, remark: nil) }
+            // 重开整张：严格按历史原始项目/单价/数量/金额/备注，不查档案/价目表、不重算金额
+            lines = preset
         } else if let p = student.profile, !p.items.isEmpty {
             lines = p.items.map {
                 makeLine(item: $0.item, price: $0.price.value, count: $0.count.value, remark: $0.remark)
@@ -1021,7 +1022,7 @@ struct HistoryView: View {
                         let lines = use.map { x in
                             LineItem(item: x.item ?? "",
                                      price: x.price.map { $0 == $0.rounded() ? String(Int($0)) : String($0) } ?? "",
-                                     count: (x.count?.isEmpty == false) ? x.count! : "1月",
+                                     count: x.count ?? "",
                                      amount: String(format: "%.2f", x.amount ?? 0),
                                      remark: x.remark ?? "")
                         }
