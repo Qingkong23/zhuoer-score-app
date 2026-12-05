@@ -62,6 +62,7 @@ struct HistoryRow: Codable, Identifiable, Hashable {
     var amount: Double?
     var receipt_no: String?
     var receipt_date: String?
+    var start_date: String?
     var price: Double?
     var count: String?
     var remark: String?
@@ -1007,12 +1008,59 @@ struct HistoryGroup: Identifiable {
         rows.map { "\($0.item ?? "") ¥\(money($0.amount ?? 0))" }
             .joined(separator: " · ")
     }
+    // 与网页版/开票统计同一口径：备注起止起始月优先，其次收据日期/起止日期/生成时间；整张取出现最多的月份
+    var month: String {
+        var counts: [String: Int] = [:]
+        var order: [String] = []
+        for r in rows {
+            let m = historyMonthOf(r)
+            if counts[m] == nil { order.append(m) }
+            counts[m, default: 0] += 1
+        }
+        var best = order.first ?? "未知月份"
+        for m in order where (counts[m] ?? 0) > (counts[best] ?? 0) { best = m }
+        return best
+    }
+}
+
+func historyMonthOf(_ r: HistoryRow) -> String {
+    func ym(_ s: String?) -> (Int, Int)? {
+        guard let s, let m = s.range(of: #"^(\d{4})[/-](\d{1,2})"#, options: .regularExpression) else { return nil }
+        let parts = s[m].split(whereSeparator: { $0 == "-" || $0 == "/" }).compactMap { Int($0) }
+        return parts.count == 2 ? (parts[0], parts[1]) : nil
+    }
+    let base = ym(r.receipt_date) ?? ym(r.created_at)
+    if let remark = r.remark, let base,
+       let m = remark.range(of: #"(\d{1,2})月\d{1,2}日\s*[-~～至到－—]\s*\d{1,2}月"#, options: .regularExpression) {
+        let sm = Int(remark[m].prefix(while: { $0.isNumber })) ?? base.1
+        var y = base.0
+        if sm - base.1 >= 6 { y -= 1 } else if base.1 - sm >= 6 { y += 1 }
+        return String(format: "%04d-%02d", y, sm)
+    }
+    if let v = ym(r.receipt_date) ?? ym(r.start_date) ?? ym(r.created_at) {
+        return String(format: "%04d-%02d", v.0, v.1)
+    }
+    return "未知月份"
+}
+
+func historyMonthLabel(_ m: String) -> String {
+    let parts = m.split(separator: "-")
+    guard parts.count == 2, let y = Int(parts[0]), let mo = Int(parts[1]) else { return m }
+    return "\(y)年\(mo)月"
+}
+
+struct HistoryMonthGroup: Identifiable {
+    var month: String
+    var groups: [HistoryGroup]
+    var id: String { month }
+    var total: Double { groups.reduce(0) { $0 + $1.total } }
 }
 
 struct HistoryView: View {
     @ObservedObject var store: Store
     var onReopen: (StudentRef, [LineItem]) -> Void
     @State private var search = ""
+    @State private var expandedMonths: Set<String>? = nil
 
     var groups: [HistoryGroup] {
         let rows = search.isEmpty ? store.history
@@ -1031,6 +1079,30 @@ struct HistoryView: View {
         }
     }
 
+    var monthGroups: [HistoryMonthGroup] {
+        var order: [String] = []
+        var map: [String: [HistoryGroup]] = [:]
+        for g in groups {
+            if map[g.month] == nil { order.append(g.month) }
+            map[g.month, default: []].append(g)
+        }
+        return order.map { HistoryMonthGroup(month: $0, groups: map[$0] ?? []) }
+    }
+
+    func monthBinding(_ month: String) -> Binding<Bool> {
+        Binding(
+            get: {
+                if !search.isEmpty { return true }
+                if let expandedMonths { return expandedMonths.contains(month) }
+                return month == monthGroups.first?.month
+            },
+            set: { open in
+                var set = expandedMonths ?? Set(monthGroups.first.map { [$0.month] } ?? [])
+                if open { set.insert(month) } else { set.remove(month) }
+                expandedMonths = set
+            })
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -1040,51 +1112,65 @@ struct HistoryView: View {
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal).padding(.top, 8)
-                .onChange(of: store.tool) { _ in Task { await store.load() } }
+                .onChange(of: store.tool) { _ in expandedMonths = nil; Task { await store.load() } }
                 HStack {
-                    Text("点一条重开整张").font(.caption).foregroundColor(.secondary)
+                    Text("按月份分组，点一条重开整张").font(.caption).foregroundColor(.secondary)
                     Spacer()
                 }
                 .padding(.horizontal).padding(.top, 6)
-                List(groups) { g in
-                    Button {
-                        // 重开整张：严格按历史原始项目/单价/数量/金额/备注
-                        let lines = g.rows.map { x in
-                            LineItem(item: x.item ?? "",
-                                     price: x.price.map { $0 == $0.rounded() ? String(Int($0)) : String($0) } ?? "",
-                                     count: x.count ?? "",
-                                     amount: String(format: "%.2f", x.amount ?? 0),
-                                     remark: x.remark ?? "")
-                        }
-                        let grade = (g.first.grade ?? "").replacingOccurrences(of: " ", with: "")
-                        let stu = store.students.first {
-                            $0.name == g.first.student_name && $0.grade == grade
-                        } ?? store.students.first {
-                            $0.name == g.first.student_name
-                        } ?? StudentRef(name: g.first.student_name, grade: grade, profile: nil)
-                        onReopen(stu, lines)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(g.first.student_name).bold()
-                                Text(g.first.grade ?? "").foregroundColor(.secondary)
-                                Spacer()
-                                Text("¥\(money(g.total))").foregroundColor(.red)
-                            }
-                            Text(g.itemsSummary)
-                                .font(.caption)
-                                .lineLimit(2)
-                            HStack {
-                                if let no = g.first.receipt_no, !no.isEmpty {
-                                    Text("No.\(no)")
+                List {
+                    ForEach(monthGroups) { mg in
+                        DisclosureGroup(isExpanded: monthBinding(mg.month)) {
+                        ForEach(mg.groups) { g in
+                            Button {
+                                // 重开整张：严格按历史原始项目/单价/数量/金额/备注
+                                let lines = g.rows.map { x in
+                                    LineItem(item: x.item ?? "",
+                                             price: x.price.map { $0 == $0.rounded() ? String(Int($0)) : String($0) } ?? "",
+                                             count: x.count ?? "",
+                                             amount: String(format: "%.2f", x.amount ?? 0),
+                                             remark: x.remark ?? "")
                                 }
-                                Spacer()
-                                Text(g.first.receipt_date ?? g.first.created_at ?? "")
+                                let grade = (g.first.grade ?? "").replacingOccurrences(of: " ", with: "")
+                                let stu = store.students.first {
+                                    $0.name == g.first.student_name && $0.grade == grade
+                                } ?? store.students.first {
+                                    $0.name == g.first.student_name
+                                } ?? StudentRef(name: g.first.student_name, grade: grade, profile: nil)
+                                onReopen(stu, lines)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack {
+                                        Text(g.first.student_name).bold()
+                                        Text(g.first.grade ?? "").foregroundColor(.secondary)
+                                        Spacer()
+                                        Text("¥\(money(g.total))").foregroundColor(.red)
+                                    }
+                                    Text(g.itemsSummary)
+                                        .font(.caption)
+                                        .lineLimit(2)
+                                    HStack {
+                                        if let no = g.first.receipt_no, !no.isEmpty {
+                                            Text("No.\(no)")
+                                        }
+                                        Spacer()
+                                        Text(g.first.receipt_date ?? g.first.created_at ?? "")
+                                    }
+                                    .font(.caption).foregroundColor(.secondary)
+                                }
                             }
-                            .font(.caption).foregroundColor(.secondary)
+                            .foregroundColor(.primary)
+                        }
+                        } label: {
+                            HStack {
+                                Text(historyMonthLabel(mg.month)).bold()
+                                Text("\(mg.groups.count) 张")
+                                    .font(.caption).foregroundColor(.secondary)
+                                Spacer()
+                                Text("¥\(money(mg.total))").foregroundColor(.red)
+                            }
                         }
                     }
-                    .foregroundColor(.primary)
                 }
                 .listStyle(.plain)
             }
