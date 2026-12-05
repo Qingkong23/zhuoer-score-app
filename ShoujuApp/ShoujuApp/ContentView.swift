@@ -996,15 +996,39 @@ struct ShareSheet: UIViewControllerRepresentable {
 
 // MARK: - 历史重开
 
+// 同张收据合并一条（与网页版同口径）：同批次+同学生+同收据号+同收据日期为一张
+struct HistoryGroup: Identifiable {
+    var key: String
+    var rows: [HistoryRow]  // 项目行，按 id 升序（原始顺序）
+    var id: String { key }
+    var first: HistoryRow { rows[0] }
+    var total: Double { rows.reduce(0) { $0 + ($1.amount ?? 0) } }
+    var itemsSummary: String {
+        rows.map { "\($0.item ?? "") ¥\(money($0.amount ?? 0))" }
+            .joined(separator: " · ")
+    }
+}
+
 struct HistoryView: View {
     @ObservedObject var store: Store
     var onReopen: (StudentRef, [LineItem]) -> Void
     @State private var search = ""
 
-    var filtered: [HistoryRow] {
+    var groups: [HistoryGroup] {
         let rows = search.isEmpty ? store.history
             : store.history.filter { $0.student_name.contains(search) }
-        return Array(rows.prefix(200))
+        var order: [String] = []
+        var map: [String: [HistoryRow]] = [:]
+        for r in rows {  // 服务器已按时间倒序，首次出现即该张的最新位置
+            let batch = (r.batch_id ?? "").isEmpty ? "row-\(r.id)" : r.batch_id!
+            let key = [batch, r.student_name, r.receipt_no ?? "", r.receipt_date ?? ""]
+                .joined(separator: "|")
+            if map[key] == nil { order.append(key) }
+            map[key, default: []].append(r)
+        }
+        return order.prefix(200).map { key in
+            HistoryGroup(key: key, rows: (map[key] ?? []).sorted { $0.id < $1.id })
+        }
     }
 
     var body: some View {
@@ -1017,45 +1041,54 @@ struct HistoryView: View {
                 .pickerStyle(.segmented)
                 .padding(.horizontal).padding(.top, 8)
                 .onChange(of: store.tool) { _ in Task { await store.load() } }
-                List(filtered) { r in
+                HStack {
+                    Text("点一条重开整张").font(.caption).foregroundColor(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal).padding(.top, 6)
+                List(groups) { g in
                     Button {
-                        let batch = store.history.filter {
-                            $0.batch_id != nil && $0.batch_id == r.batch_id
-                            && $0.student_name == r.student_name
-                        }
-                        let use = batch.isEmpty ? [r] : batch
-                        let lines = use.map { x in
+                        // 重开整张：严格按历史原始项目/单价/数量/金额/备注
+                        let lines = g.rows.map { x in
                             LineItem(item: x.item ?? "",
                                      price: x.price.map { $0 == $0.rounded() ? String(Int($0)) : String($0) } ?? "",
                                      count: x.count ?? "",
                                      amount: String(format: "%.2f", x.amount ?? 0),
                                      remark: x.remark ?? "")
                         }
+                        let grade = (g.first.grade ?? "").replacingOccurrences(of: " ", with: "")
                         let stu = store.students.first {
-                            $0.name == r.student_name
-                        } ?? StudentRef(name: r.student_name, grade: r.grade ?? "", profile: nil)
+                            $0.name == g.first.student_name && $0.grade == grade
+                        } ?? store.students.first {
+                            $0.name == g.first.student_name
+                        } ?? StudentRef(name: g.first.student_name, grade: grade, profile: nil)
                         onReopen(stu, lines)
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack {
-                                Text(r.student_name).bold()
-                                Text(r.grade ?? "").foregroundColor(.secondary)
+                                Text(g.first.student_name).bold()
+                                Text(g.first.grade ?? "").foregroundColor(.secondary)
                                 Spacer()
-                                Text("¥\(money(r.amount ?? 0))").foregroundColor(.red)
+                                Text("¥\(money(g.total))").foregroundColor(.red)
                             }
+                            Text(g.itemsSummary)
+                                .font(.caption)
+                                .lineLimit(2)
                             HStack {
-                                Text(r.item ?? "")
+                                if let no = g.first.receipt_no, !no.isEmpty {
+                                    Text("No.\(no)")
+                                }
                                 Spacer()
-                                Text(r.receipt_date ?? r.created_at ?? "")
-                                    .foregroundColor(.secondary)
-                            }.font(.caption)
+                                Text(g.first.receipt_date ?? g.first.created_at ?? "")
+                            }
+                            .font(.caption).foregroundColor(.secondary)
                         }
                     }
                     .foregroundColor(.primary)
                 }
                 .listStyle(.plain)
             }
-            .navigationTitle("历史重开（点一条重开整张）")
+            .navigationTitle("历史重开")
             .searchable(text: $search, prompt: "搜学生姓名")
             .toolbar {
                 Button { Task { await store.load() } } label: {
