@@ -927,7 +927,7 @@ struct PreviewView: View {
         }
         await store.saveHistory(rows: rows)
         saved = true
-        msg = "已保存到开票历史"
+        msg = "已确认开出，存入开票历史"
     }
 
     var body: some View {
@@ -947,14 +947,19 @@ struct PreviewView: View {
                 .onPreferenceChange(CardHeightKey.self) { if $0 > 0 { cardHeight = $0 } }
                 if !msg.isEmpty { Text(msg).foregroundColor(.green) }
                 VStack(spacing: 12) {
-                    Button("保存并分享图片") {
+                    Text(saved ? "已确认开出" : "预览/测试不存记录，确认开出才存历史")
+                        .font(.footnote).foregroundColor(.secondary)
+                    Button("确认开出并分享图片") {
                         Task {
                             await save()
                             shareURL = makeImage()
                         }
                     }
                     .buttonStyle(.borderedProminent)
-                    Button("只保存到历史") { Task { await save() } }
+                    .disabled(saved)
+                    Button("只确认开出（存历史）") { Task { await save() } }
+                        .disabled(saved)
+                    Button("只分享图片（不存记录）") { shareURL = makeImage() }
                 }.padding()
             }
             .navigationTitle("收据预览")
