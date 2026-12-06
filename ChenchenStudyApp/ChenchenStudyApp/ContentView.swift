@@ -271,9 +271,14 @@ final class APIClient: ObservableObject {
         let config = URLSessionConfiguration.default
         config.httpCookieStorage = .shared
         config.httpShouldSetCookies = true
-        config.timeoutIntervalForRequest = 180
-        config.timeoutIntervalForResource = 300
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 60
         session = URLSession(configuration: config)
+    }
+
+    func clearCookies() {
+        let storage = HTTPCookieStorage.shared
+        for cookie in storage.cookies ?? [] { storage.deleteCookie(cookie) }
     }
 
     func photoURL(_ name: String) -> URL? {
@@ -284,7 +289,7 @@ final class APIClient: ObservableObject {
     private func makeRequest(_ path: String, method: String) -> URLRequest {
         var req = URLRequest(url: URL(string: path, relativeTo: base)!)
         req.httpMethod = method
-        req.setValue("ChenchenStudyApp/2.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("ChenchenStudyApp/3.9", forHTTPHeaderField: "User-Agent")
         return req
     }
 
@@ -293,6 +298,10 @@ final class APIClient: ObservableObject {
             throw APIError(message: "网络异常，请重试")
         }
         if (200..<300).contains(http.statusCode) { return }
+        if http.statusCode == 401 {
+            NotificationCenter.default.post(
+                name: Notification.Name("cuotiSessionExpired"), object: nil)
+        }
         var message = "请求失败（\(http.statusCode)）"
         if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let err = obj["error"] as? String {
@@ -309,6 +318,7 @@ final class APIClient: ObservableObject {
 
     func send<T: Decodable, B: Encodable>(_ path: String, method: String, body: B) async throws -> T {
         var req = makeRequest(path, method: method)
+        if path.hasPrefix("/api/ai/") { req.timeoutInterval = 180 }
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONEncoder().encode(body)
         let (data, resp) = try await session.data(for: req)
@@ -330,6 +340,7 @@ final class APIClient: ObservableObject {
                               provider: String = "auto") async throws -> T {
         let boundary = "Boundary-\(UUID().uuidString)"
         var req = makeRequest(path, method: "POST")
+        req.timeoutInterval = 180
         req.setValue("multipart/form-data; boundary=\(boundary)",
                      forHTTPHeaderField: "Content-Type")
         var body = Data()
@@ -353,7 +364,8 @@ final class APIClient: ObservableObject {
     func download(_ path: String, filename: String) async throws -> URL {
         let (data, resp) = try await session.data(for: makeRequest(path, method: "GET"))
         try check(data, resp)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        let safe = filename.replacingOccurrences(of: "/", with: "-")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(safe)
         try? FileManager.default.removeItem(at: url)
         try data.write(to: url)
         return url
@@ -365,7 +377,8 @@ final class APIClient: ObservableObject {
         req.httpBody = try JSONEncoder().encode(body)
         let (data, resp) = try await session.data(for: req)
         try check(data, resp)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        let safe = filename.replacingOccurrences(of: "/", with: "-")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(safe)
         try? FileManager.default.removeItem(at: url)
         try data.write(to: url)
         return url
@@ -556,6 +569,10 @@ struct ContentView: View {
         .environmentObject(state)
         .tint(orange)
         .task { await state.checkLogin() }
+        .onReceive(NotificationCenter.default.publisher(
+            for: Notification.Name("cuotiSessionExpired"))) { _ in
+            if state.loggedIn { state.loggedIn = false }
+        }
     }
 }
 
@@ -816,6 +833,7 @@ struct APIProviderPicker: View {
 
 struct PageStrip: View {
     @Binding var images: [UIImage]
+    var disabled: Bool = false
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
@@ -834,7 +852,7 @@ struct PageStrip: View {
                                    alignment: .bottomLeading)
                             .padding(6)
                         Button {
-                            images.remove(at: idx)
+                            if !disabled { images.remove(at: idx) }
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundColor(.white)
@@ -889,6 +907,12 @@ func elapsedText(_ label: String, _ startedAt: Date?) -> String {
     guard let startedAt else { return label + "…" }
     let sec = Int(Date().timeIntervalSince(startedAt))
     return sec > 3 ? "\(label)… \(sec) 秒" : label + "…"
+}
+
+func compressImages(_ images: [UIImage]) async -> [Data] {
+    await Task.detached(priority: .userInitiated) {
+        images.compactMap { jpegData($0) }
+    }.value
 }
 
 func jpegData(_ image: UIImage) -> Data? {
@@ -991,6 +1015,7 @@ struct ChatView: View {
             }
             .padding()
         }
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("AI对话")
     }
 
@@ -1019,7 +1044,7 @@ struct ChatView: View {
         busy = true
         Task {
             do {
-                let history = messages.map {
+                let history = messages.suffix(12).map {
                     ChatMessageBody(role: $0.role, content: $0.content)
                 }
                 let reply = try await state.api.chat(history)
@@ -1469,7 +1494,10 @@ struct MistakeDetailView: View {
         busy = true
         do {
             let new = try await state.api.variants(id: id)
-            variants.append(contentsOf: new)
+            let existing = Set(variants.map { $0.question })
+            variants.append(contentsOf: new.filter {
+                !existing.contains($0.question)
+            })
             error = ""
         } catch {
             self.error = error.localizedDescription
@@ -1712,7 +1740,9 @@ struct CropRangeView: View {
                                 let x = min(max((v.location.x - ox) / w, 0), 1)
                                 let y = min(max((v.location.y - oy) / h, 0), 1)
                                 if dragStart == nil {
-                                    dragStart = CGPoint(x: x, y: y)
+                                    dragStart = CGPoint(
+                                        x: min(max((v.startLocation.x - ox) / w, 0), 1),
+                                        y: min(max((v.startLocation.y - oy) / h, 0), 1))
                                 }
                                 if let st = dragStart {
                                     rect = CGRect(
@@ -1789,13 +1819,13 @@ struct CaptureView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent).controlSize(.large)
-                    .disabled(images.count >= 4)
+                    .disabled(busy || images.count >= 4)
                     Button { showAlbum = true } label: {
                         Label("相册多选", systemImage: "photo.on.rectangle")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered).controlSize(.large)
-                    .disabled(images.count >= 4)
+                    .disabled(busy || images.count >= 4)
                 }
                 NavigationLink { PaperView() } label: {
                     Label("拍卷子去手写", systemImage: "doc.text.viewfinder")
@@ -1804,7 +1834,7 @@ struct CaptureView: View {
                 .buttonStyle(.bordered)
 
                 if !images.isEmpty {
-                    PageStrip(images: $images)
+                    PageStrip(images: $images, disabled: busy)
                     Button {
                         showCropRange = true
                     } label: {
@@ -1837,7 +1867,6 @@ struct CaptureView: View {
                     if busy {
                         Button("取消识别", role: .destructive) {
                             workTask?.cancel()
-                            busy = false
                         }
                         .frame(maxWidth: .infinity)
                     }
@@ -1896,15 +1925,17 @@ struct CaptureView: View {
     }
 
     private func recognize() async {
-        let datas = images.compactMap { jpegData($0) }
-        guard datas.count == images.count, !datas.isEmpty else {
-            error = "照片处理失败，请重试"
-            return
-        }
+        guard !busy else { return }
         busy = true
         startedAt = Date()
         error = ""
         savedMessage = ""
+        let datas = await compressImages(images)
+        guard datas.count == images.count, !datas.isEmpty else {
+            error = "照片处理失败，请重试"
+            busy = false
+            return
+        }
         do {
             let resp = try await state.api.recognize(imageDatas: datas,
                                                      provider: apiProvider)
@@ -2005,6 +2036,7 @@ struct BoxSelectView: View {
     @State private var boxOverrides: [String: [Double]] = [:]
     @State private var activeIdx: Int? = nil
     @State private var moveOrigin: [Double]? = nil
+    @State private var cornerOrigin: [Double]? = nil
     @State private var boxStartedAt = Date()
     @State private var deletedBoxes: Set<String> = []
 
@@ -2023,16 +2055,17 @@ struct BoxSelectView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    .onChange(of: pageIndex) { _ in
+                        activeIdx = nil
+                        moveOrigin = nil
+                        cornerOrigin = nil
+                    }
                 }
                 if busy && pages.isEmpty {
                     Spacer()
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
                         VStack(spacing: 10) {
-                            ProgressView(
-                                value: min(0.95,
-                                    Date().timeIntervalSince(
-                                        boxStartedAt) / 20))
-                                .frame(width: 220)
+                            ProgressView()
                             Text(elapsedText("正在自动框题",
                                              boxStartedAt))
                                 .foregroundColor(.secondary)
@@ -2041,6 +2074,20 @@ struct BoxSelectView: View {
                     Spacer()
                 } else if !pages.isEmpty {
                     pageImage
+                } else {
+                    Spacer()
+                    if let img = images.first {
+                        Image(uiImage: img).resizable().scaledToFit()
+                            .frame(maxHeight: 320).cornerRadius(12)
+                    }
+                    Button {
+                        Task { await load() }
+                    } label: {
+                        Label("重试自动框选", systemImage: "arrow.clockwise")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    Spacer()
                 }
                 if !error.isEmpty {
                     Text(error).foregroundColor(.red).font(.subheadline)
@@ -2083,7 +2130,8 @@ struct BoxSelectView: View {
 
     private var allBoxes: [QuestionBox] {
         guard pages.indices.contains(pageIndex) else { return [] }
-        let raw = pages[pageIndex].boxes + (manualBoxes[pageIndex] ?? [])
+        let raw = (pages[pageIndex].boxes + (manualBoxes[pageIndex] ?? []))
+            .filter { $0.box.count == 4 }
         return raw.enumerated().map { idx, qb in
             var q = qb
             if let o = boxOverrides[key(pageIndex, idx)] { q.box = o }
@@ -2159,8 +2207,11 @@ struct BoxSelectView: View {
                                     v.translation.height / h * 1000)
                                 if abs(v.translation.width) > 6
                                     || abs(v.translation.height) > 6 {
-                                    setBox(idx, [o[0] + dx, o[1] + dy,
-                                                 o[2] + dx, o[3] + dy])
+                                    let bw = o[2] - o[0]
+                                    let bh = o[3] - o[1]
+                                    let nx = max(0, min(o[0] + dx, 1000 - bw))
+                                    let ny = max(0, min(o[1] + dy, 1000 - bh))
+                                    setBox(idx, [nx, ny, nx + bw, ny + bh])
                                 }
                             }
                             .onEnded { v in
@@ -2180,24 +2231,37 @@ struct BoxSelectView: View {
                                 .fill(Color.blue)
                                 .overlay(Circle().stroke(Color.white,
                                                          lineWidth: 2))
-                                .frame(width: 48, height: 48)
+                                .frame(width: 18, height: 18)
+                                .background(Circle().fill(Color.clear)
+                                    .frame(width: 44, height: 44))
                                 .contentShape(Circle())
-                                .offset(x: cx - 24, y: cy - 24)
+                                .offset(x: cx - 9, y: cy - 9)
                                 .zIndex(10)
-                                .highPriorityGesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("boxArea"))
+                                .highPriorityGesture(DragGesture(minimumDistance: 0)
                                     .onChanged { v in
-                                        let nx = Double(
-                                            (v.location.x - ox) / w * 1000)
-                                        let ny = Double(
-                                            (v.location.y - oy) / h * 1000)
-                                        var nb = b
+                                        if cornerOrigin == nil {
+                                            cornerOrigin = b
+                                        }
+                                        guard let o = cornerOrigin
+                                        else { return }
+                                        let dx = Double(
+                                            v.translation.width / w * 1000)
+                                        let dy = Double(
+                                            v.translation.height / h * 1000)
+                                        var nb = o
                                         if corner == 0 || corner == 2 {
-                                            nb[0] = nx
-                                        } else { nb[2] = nx }
-                                        if corner < 2 { nb[1] = ny }
-                                        else { nb[3] = ny }
+                                            nb[0] = min(o[0] + dx, o[2] - 30)
+                                        } else {
+                                            nb[2] = max(o[2] + dx, o[0] + 30)
+                                        }
+                                        if corner < 2 {
+                                            nb[1] = min(o[1] + dy, o[3] - 20)
+                                        } else {
+                                            nb[3] = max(o[3] + dy, o[1] + 20)
+                                        }
                                         setBox(idx, nb)
-                                    })
+                                    }
+                                    .onEnded { _ in cornerOrigin = nil })
                         }
                         Button {
                             deletedBoxes.insert(key(pageIndex, idx))
@@ -2209,7 +2273,9 @@ struct BoxSelectView: View {
                                 .foregroundColor(.red)
                                 .background(Circle().fill(Color.white))
                         }
-                        .offset(x: rect.minX - 12, y: rect.minY - 12)
+                        .frame(width: 44, height: 44)
+                        .offset(x: rect.minX - 40, y: rect.minY - 40)
+                        .zIndex(11)
                     }
                     }
                 }
@@ -2259,12 +2325,17 @@ struct BoxSelectView: View {
     }
 
     private func load() async {
-        guard pages.isEmpty else { return }
+        guard pages.isEmpty, !busy else { return }
         busy = true
+        error = ""
+        boxStartedAt = Date()
         do {
-            let datas = images.compactMap { jpegData($0) }
+            let datas = await compressImages(images)
             pages = try await state.api.boxes(imageDatas: datas,
                                               provider: provider)
+            if pages.isEmpty {
+                error = "没有自动框到题目，点重试再试一次"
+            }
             for (pi, page) in pages.enumerated() {
                 for (idx, qb) in page.boxes.enumerated()
                 where qb.wrong == true {
@@ -2277,12 +2348,12 @@ struct BoxSelectView: View {
             }
         } catch {
             self.error = error.localizedDescription
-            manualMode = true
         }
         busy = false
     }
 
     private func save() async {
+        guard !busy else { return }
         busy = true
         error = ""
         var selections: [BoxSelection] = []
@@ -2341,16 +2412,16 @@ struct PaperView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent).controlSize(.large)
-                    .disabled(images.count >= 4)
+                    .disabled(busy || images.count >= 4)
                     Button { showAlbum = true } label: {
                         Label("相册多选", systemImage: "photo.on.rectangle")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered).controlSize(.large)
-                    .disabled(images.count >= 4)
+                    .disabled(busy || images.count >= 4)
                 }
                 if !images.isEmpty {
-                    PageStrip(images: $images)
+                    PageStrip(images: $images, disabled: busy)
                     Button {
                         workTask = Task { await extract() }
                     } label: {
@@ -2367,7 +2438,6 @@ struct PaperView: View {
                     if busy {
                         Button("取消识别", role: .destructive) {
                             workTask?.cancel()
-                            busy = false
                         }
                         .frame(maxWidth: .infinity)
                     }
@@ -2453,16 +2523,18 @@ struct PaperView: View {
     }
 
     private func extract() async {
-        let datas = images.compactMap { jpegData($0) }
-        guard datas.count == images.count, !datas.isEmpty else {
-            error = "照片处理失败，请重试"
-            return
-        }
+        guard !busy else { return }
         busy = true
         startedAt = Date()
         error = ""
         saved = false
         savedMessage = ""
+        let datas = await compressImages(images)
+        guard datas.count == images.count, !datas.isEmpty else {
+            error = "照片处理失败，请重试"
+            busy = false
+            return
+        }
         do {
             questions = try await state.api.paper(imageDatas: datas,
                                                   provider: apiProvider)
@@ -2529,6 +2601,7 @@ struct ReviewView: View {
     @State private var loading = false
     @State private var error = ""
     @State private var doneCount = 0
+    @State private var grading = false
 
     var body: some View {
         ScrollView {
@@ -2646,6 +2719,8 @@ struct ReviewView: View {
     }
 
     private func grade(_ m: Mistake, _ result: String) async {
+        guard !grading else { return }
+        grading = true
         do {
             _ = try await state.api.grade(id: m.id, result: result)
             doneCount += 1
@@ -2654,6 +2729,7 @@ struct ReviewView: View {
         } catch {
             self.error = error.localizedDescription
         }
+        grading = false
     }
 }
 
@@ -2973,7 +3049,7 @@ struct MineView: View {
             }
             Section("AI") {
                 if let aiStatus {
-                    ForEach(["zhipu", "tencent", "groq"], id: \.self) { name in
+                    ForEach(["tencent", "zhipu", "groq"], id: \.self) { name in
                         if let provider = aiStatus.providers?[name] {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -2990,7 +3066,7 @@ struct MineView: View {
                     HStack {
                         Text("优先使用")
                         Spacer()
-                        Text(aiStatus.provider == "groq" ? "Groq" : (aiStatus.provider == "tencent" ? "腾讯云" : "智谱"))
+                        Text(aiStatus.provider == "groq" ? "Groq" : (aiStatus.provider == "zhipu" ? "智谱" : "腾讯云"))
                             .foregroundColor(.secondary)
                     }
                 } else {
@@ -3044,6 +3120,7 @@ struct MineView: View {
 
     private func logout() async {
         _ = try? await state.api.logout()
+        state.api.clearCookies()
         state.loggedIn = false
     }
 }
@@ -3069,7 +3146,7 @@ struct AIKeyView: View {
             }
             Section("优先使用") {
                 Picker("优先使用", selection: $provider) {
-                    Text("自动（智谱优先）").tag("auto")
+                    Text("自动（腾讯云优先）").tag("auto")
                     Text("智谱优先").tag("zhipu")
                     Text("腾讯云优先").tag("tencent")
                     Text("Groq 优先").tag("groq")
