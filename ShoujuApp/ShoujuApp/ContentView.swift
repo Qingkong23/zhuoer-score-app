@@ -1056,15 +1056,48 @@ struct HistoryMonthGroup: Identifiable {
     var total: Double { groups.reduce(0) { $0 + $1.total } }
 }
 
+// 年级写法规范化（与网页 normGrade 同口径）：七年级/初一/7/7 年级 -> 7年级
+func normGradeSwift(_ g: String?) -> String {
+    let s = (g ?? "").replacingOccurrences(of: " ", with: "")
+        .replacingOccurrences(of: "\u{3000}", with: "")
+    let cn = ["一年级": "1年级", "二年级": "2年级", "三年级": "3年级",
+              "四年级": "4年级", "五年级": "5年级", "六年级": "6年级",
+              "七年级": "7年级", "八年级": "8年级", "九年级": "9年级",
+              "初一": "7年级", "初二": "8年级", "初三": "9年级"]
+    if let v = cn[s] { return v }
+    if s.hasSuffix("年级"), let n = Int(s.dropLast(2)) { return "\(n)年级" }
+    if let n = Int(s) { return "\(n)年级" }
+    return s
+}
+
 struct HistoryView: View {
     @ObservedObject var store: Store
     var onReopen: (StudentRef, [LineItem]) -> Void
     @State private var search = ""
+    @State private var gradeFilter = ""
     @State private var expandedMonths: Set<String>? = nil
 
+    var gradeOptions: [String] {
+        let set = Set(store.history.map { r -> String in
+            let g = normGradeSwift(r.grade)
+            return (g.isEmpty || g == "未分类") ? "__none__" : g
+        })
+        return set.sorted {
+            let a = $0 == "__none__" ? 99 : (gradeNum($0) ?? 50)
+            let b = $1 == "__none__" ? 99 : (gradeNum($1) ?? 50)
+            return a != b ? a < b : $0 < $1
+        }
+    }
+
     var groups: [HistoryGroup] {
-        let rows = search.isEmpty ? store.history
-            : store.history.filter { $0.student_name.contains(search) }
+        let rows = store.history.filter { r in
+            (search.isEmpty || r.student_name.contains(search))
+                && (gradeFilter.isEmpty
+                    || normGradeSwift(r.grade) == gradeFilter
+                    || (gradeFilter == "__none__"
+                        && (normGradeSwift(r.grade).isEmpty
+                            || normGradeSwift(r.grade) == "未分类")))
+        }
         var order: [String] = []
         var map: [String: [HistoryRow]] = [:]
         for r in rows {  // 服务器已按时间倒序，首次出现即该张的最新位置
@@ -1092,7 +1125,7 @@ struct HistoryView: View {
     func monthBinding(_ month: String) -> Binding<Bool> {
         Binding(
             get: {
-                if !search.isEmpty { return true }
+                if !search.isEmpty || !gradeFilter.isEmpty { return true }
                 if let expandedMonths { return expandedMonths.contains(month) }
                 return month == monthGroups.first?.month
             },
@@ -1112,10 +1145,19 @@ struct HistoryView: View {
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal).padding(.top, 8)
-                .onChange(of: store.tool) { _ in expandedMonths = nil; Task { await store.load() } }
+                .onChange(of: store.tool) { _ in expandedMonths = nil; gradeFilter = ""; Task { await store.load() } }
                 HStack {
                     Text("按月份分组，点一条重开整张").font(.caption).foregroundColor(.secondary)
                     Spacer()
+                    Picker(store.tool == "wutuo" ? "年级/分类" : "年级",
+                           selection: $gradeFilter) {
+                        Text("全部年级").tag("")
+                        ForEach(gradeOptions, id: \.self) { g in
+                            Text(g == "__none__" ? "未填年级/分类" : g).tag(g)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .font(.caption)
                 }
                 .padding(.horizontal).padding(.top, 6)
                 List {
